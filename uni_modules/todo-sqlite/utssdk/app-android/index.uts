@@ -1,0 +1,9 @@
+import { UTSAndroid } from 'io.dcloud.uts'
+import NotesStore from 'uts.sdk.modules.todoSqlite.NotesStore'
+
+// 仅从当前应用上下文获取私有数据库。
+export function accessNotes(action: string, value: string): string {
+  const context = UTSAndroid.getAppContext()
+  if (context == null) return 'error'
+  return NotesStore.get(context).access(action, value)
+}

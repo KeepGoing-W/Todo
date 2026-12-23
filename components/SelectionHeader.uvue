@@ -1,0 +1,40 @@
+<template>
+  <view class="header-stack">
+    <view class="normal-header" :class="{ hidden: count > 0 }">
+      <slot />
+    </view>
+    <view class="transition-layer row between selection-header" :class="{ visible: count > 0 }">
+      <text class="command" @click.stop="emit('cancel')">取消</text>
+      <text class="count">已选择 {{ shownCount }} 项</text>
+      <text class="command" @click.stop="emit('all')">{{ shownAll ? '取消全选' : '全选' }}</text>
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { ref, watchEffect } from 'vue'
+
+const props = defineProps<{ count: number; all: boolean }>()
+const emit = defineEmits<{ cancel: []; all: [] }>()
+// 淡出时保留最后一次选择的文案，避免闪现“已选择 0 项”。
+const shownCount = ref(0)
+const shownAll = ref(false)
+watchEffect(() => {
+  if (props.count > 0) {
+    shownCount.value = props.count
+    shownAll.value = props.all
+  }
+})
+</script>
+
+<style>
+@import "../lib/panel.css";
+.header-stack { position: relative; flex-shrink: 0; }
+.normal-header, .selection-header { transition-property: opacity, transform; transition-duration: 160ms; transition-timing-function: ease-out; }
+.normal-header { opacity: 1; transform: translateY(0px); }
+.hidden { opacity: 0; transform: translateY(-6px); pointer-events: none; }
+.selection-header { opacity: 0; transform: translateY(6px); pointer-events: none; }
+.visible { opacity: 1; transform: translateY(0px); pointer-events: auto; }
+.command { font-size: 16px; color: #b77600; padding: 12px 2px; }
+.count { font-size: 19px; font-weight: bold; color: #191b21; }
+</style>

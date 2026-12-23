@@ -1,0 +1,215 @@
+<template>
+  <view class="search-screen" :style="{ paddingTop: top + 'px' }">
+    <view class="transition-layer backdrop" :style="{ opacity: fade(progress, 0, 0.82) }" />
+    <view class="frame" @click="closeActions">
+      <SelectionHeader :count="selectedIds.length" :all="allSelected" @cancel="clearSelection" @all="toggleAll">
+        <view class="search-header">
+          <view class="search-window" :style="motion.window">
+            <view class="transition-layer pill" :style="motion.pill">
+              <view class="transition-layer row search-content" :style="motion.content">
+                <image class="field-icon" :style="{ opacity: 1 - 0.55 * progress }" src="/static/search.png" />
+                <view v-if="progress < 0.56" class="short-hint" :style="{ opacity: 1 - fade(progress, 0.28, 0.56) }">
+                  <text class="hint-text">搜索</text>
+                </view>
+              </view>
+              <view class="field-window" :class="{ 'has-query': query.length > 0 }">
+                <input :style="motion.input" v-model="query" class="input"
+                  :focus="focus" :disabled="selecting" :maxlength="-1" placeholder="搜索全部笔记、待办和计划" placeholder-style="color:#9ba1ab"
+                  confirm-type="search" @focus="focus = true" @blur="focus = false" @confirm="hideKeyboard" />
+              </view>
+              <view v-if="query.length > 0" :style="{ opacity: motion.input.opacity }" class="clear" @click.stop="clearQuery"><image class="clear-icon" src="/static/close.png" /></view>
+            </view>
+          </view>
+          <view :style="motion.cancel" class="search-cancel" @click.stop="back"><text class="search-cancel-text">取消</text></view>
+        </view>
+      </SelectionHeader>
+      <view class="results" :style="motion.results">
+        <view v-if="failed" class="empty" @click="reload"><text class="label">读取失败，点此重试</text></view>
+        <view v-else-if="!!keyword && results.length === 0" class="empty">
+          <image class="art" src="/static/empty.png" />
+          <text class="empty-title">没有找到相关项目</text>
+          <text class="hint">换个关键词试试</text>
+        </view>
+        <scroll-view v-show="!failed && !!keyword && results.length > 0" id="cards-search" class="list" direction="vertical" @scroll="scroll" :show-scrollbar="false">
+          <text class="result-count">{{ results.length }} 条结果</text>
+          <view v-for="group in rendered" :key="group.id">
+            <text v-if="group.heading" class="pin-heading">{{ group.heading }}</text>
+            <view :style="{ height: group.before + 'px' }" />
+            <NoteCard v-for="note in group.rows" :key="note.id"
+              :card-id="'search-' + note.id" :note="note" :now="now" :open-id="openId" :selecting="selecting" :selected="selected.has(note.id)"
+              @longpress="enterSelecting" @select="toggleSelected"
+              @reveal="reveal" @edit="edit" @toggle="toggle" @schedule="startSchedule" @remove="remove" />
+            <view :style="{ height: group.after + 'px' }" />
+          </view>
+          <view class="spacer" />
+        </scroll-view>
+      </view>
+    </view>
+    <SelectionBar :ids="selectedIds" :pinned="allPinned" :moving="moving"
+      @move="moving = $event" @done="reload" />
+    <view v-if="editing" class="transition-layer">
+      <view v-if="!editorReady" class="transition-layer motion-scrim" :style="scrimStyle" />
+      <view class="transition-layer motion-paper" :style="panelStyle.outer">
+        <view class="transition-layer motion-paper" :style="panelStyle.inner">
+          <view class="transition-layer" :style="panelStyle.content">
+            <EditorTransition :source="card" :note-id="card?.id ?? ''" day="" folder-id="" :toolbar-cut="panelStyle.toolbarCut"
+              :ready="editorReady" :back-request="backRequest" @leave="closeEditor" />
+          </view>
+        </view>
+      </view>
+      <view v-if="!editorReady" class="transition-layer" @click.stop="closeActions" />
+    </view>
+    <ScheduleSheet v-if="target" :initial="initial" :date-only="false"
+      @close="target = null" @apply="applyChange" />
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import ScheduleSheet from './ScheduleSheet.uvue'
+import EditorTransition from './EditorTransition.uvue'
+import { fade, usePageTransition, type SearchOrigin } from '../lib/pageTransition'
+import SelectionHeader from './SelectionHeader.uvue'
+import SelectionBar from './SelectionBar.uvue'
+import { useSelection } from '../lib/selection'
+import { useCardWindow } from '../lib/cardWindow'
+import NoteCard from './NoteCard.uvue'
+import { pinGroups, sortNotes, type Note } from '../lib/notes'
+import { useCardActions } from '../lib/scheduling'
+
+const props = defineProps<{
+  source: Note[]
+  failed: boolean
+  now: number
+  progress: number
+  ready: boolean
+  origin: SearchOrigin | null
+  returnRequest: number
+}>()
+const emit = defineEmits<{ leave: []; reload: []; change: [items: Note[]] }>()
+const top = uni.getWindowInfo().statusBarHeight ?? 0
+const notes = computed({
+  get: () => props.source,
+  set: (items: Note[]) => emit('change', items)
+})
+
+// 两个圆角容器分别控制左右边缘，输入框抵消内层位移，文字不随宽度拉伸。
+const motion = computed(() => {
+  const p = props.progress
+  const r = 1 - p
+  const from = props.origin
+  const cut = (from?.cut ?? 0) * r
+  const scaleY = p + (from?.scaleY ?? 1) * r
+  const content = r > 0 ? 'translateX(' + cut + 'px) scale(1, ' + (1 / scaleY) + ')' : 'none'
+  const fieldOpacity = fade(p, 0.53, 0.91)
+  const cancel = fade(p, 0.68, 0.98)
+  const results = fade(p, 0.75, 1)
+  return {
+    window: {
+      opacity: from ? (p > 0 ? 1 : 0) : fieldOpacity,
+      transform: from && r > 0 ? 'translate(' + from.x * r + 'px, ' + from.y * r + 'px) scale(1, ' + scaleY + ')' : 'none'
+    },
+    pill: { transform: cut > 0 ? 'translateX(' + -cut + 'px)' : 'none' },
+    content: { transform: content },
+    input: { transform: content, opacity: fieldOpacity },
+    cancel: { opacity: cancel, transform: cancel === 1 ? 'none' : 'translateY(' + 4 * (1 - cancel) + 'px)' },
+    results: { opacity: results, transform: results === 1 ? 'none' : 'translateY(' + 8 * (1 - results) + 'px)' }
+  }
+})
+const query = ref('')
+const focus = ref(props.ready)
+watch(() => props.ready, value => { focus.value = value })
+const { openId, reveal, closeActions, toggle, remove, target, initial, startSchedule, applyChange } =
+  useCardActions(reload, hideKeyboard)
+const keyword = computed(() => query.value.trim().toLowerCase())
+
+const results = computed(() => {
+  if (!keyword.value) return [] as Note[]
+  return sortNotes(notes.value.filter(n =>
+    (n.title + '\n' + n.content).toLowerCase().includes(keyword.value)
+  ))
+})
+
+const grouped = computed(() => pinGroups(results.value))
+// 只挂载窗口内的结果，全选仍使用完整搜索结果。
+const { groups: rendered, scroll } = useCardWindow(() => 'search', () => grouped.value, onScroll, new Map())
+const { card, panelStyle, scrimStyle, resetTransition, editing, ready: editorReady, backRequest, openEditor, closeEditor, dismissTransition } =
+  usePageTransition('search-', notes, () => results.value)
+
+function hideKeyboard() {
+  focus.value = false
+  uni.hideKeyboard()
+}
+const { selectedIds, selected, selecting, allSelected, allPinned, moving, enterSelecting,
+  toggleSelected, clearSelection, toggleAll, dismissSelection } = useSelection(
+  () => results.value, onScroll
+)
+
+function onScroll() {
+  closeActions()
+  hideKeyboard()
+}
+function clearQuery() {
+  query.value = ''
+  closeActions()
+}
+function edit(id: string) {
+  if (props.failed) return reload()
+  hideKeyboard()
+  openEditor(id)
+}
+// 由宿主收起搜索层，保留关键词及结果直到动画结束。
+function back() {
+  if (!props.ready || editing.value) return
+  hideKeyboard()
+  emit('leave')
+}
+function reload() {
+  clearSelection()
+  closeActions()
+  emit('reload')
+}
+function dismiss(): boolean {
+  if (dismissSelection()) return true
+  if (dismissTransition()) return true
+  if (target.value) target.value = null
+  else if (openId.value) closeActions()
+  else return false
+  return true
+}
+
+watch(() => props.returnRequest, () => {
+  if (!dismiss()) back()
+})
+onBeforeUnmount(resetTransition)
+</script>
+
+<style>
+@import "../lib/panel.css";
+.search-cancel { width: 48px; height: 46px; justify-content: center; align-items: flex-end; }
+.search-cancel-text { font-size: 16px; color: #292b31; }
+.search-screen { flex: 1; align-items: center; }
+.backdrop { background-color: #f3f4f6; }
+.results { flex: 1; margin: 0 -8px; }
+.frame { position: relative; padding: 0 18px; }
+.search-header { position: relative; height: 64px; }
+.search-window { position: absolute; left: 0; right: 48px; top: 6px; height: 46px; border-radius: 23px; overflow: hidden; }
+.pill { background-color: #ffffff; border-radius: 23px; overflow: hidden; }
+.search-content { padding: 0 6px 0 14px; }
+.short-hint { position: absolute; left: 40px; top: 0; bottom: 0; justify-content: center; }
+.hint-text { font-size: 15px; color: #797f88; }
+.field-icon { width: 18px; height: 18px; }
+.field-window { position: absolute; left: 40px; right: 6px; top: 0; bottom: 0; overflow: hidden; }
+.has-query { right: 42px; }
+.input { width: 100%; height: 46px; font-size: 16px; color: #191b21; }
+.clear { position: absolute; right: 6px; top: 5px; width: 36px; height: 36px; align-items: center; justify-content: center; }
+.search-cancel { position: absolute; right: 0; top: 6px; }
+.clear-icon { width: 16px; height: 16px; opacity: 0.45; }
+.result-count { font-size: 14px; color: #797f88; margin: 4px 20px 6px; }
+.list { flex: 1; }
+.empty { flex: 1; align-items: center; justify-content: center; padding-bottom: 120px; }
+.art { width: 178px; height: 150px; }
+.empty-title { margin-top: 16px; color: #343841; font-size: 18px; font-weight: bold; }
+.hint { margin-top: 8px; color: #838995; font-size: 14px; }
+.spacer { height: 96px; }
+</style>

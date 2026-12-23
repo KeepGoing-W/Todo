@@ -1,0 +1,126 @@
+<template>
+  <view class="shade" @click="emit('close')">
+    <view class="sheet" @click.stop="noop">
+      <view class="row between">
+        <text class="cancel" @click="emit('close')">取消</text>
+        <text class="heading">{{ heading }}</text>
+        <text class="accept" @click="confirm">确定</text>
+      </view>
+      <view v-if="!dateOnly" class="row choices">
+        <view v-for="choice in kinds" :key="choice" class="choice" :class="{ selected: kind === choice }" @click="kind = choice">
+          <text class="choice-name">{{ names[choice] }}</text>
+        </view>
+      </view>
+      <view :class="{ blank: kind === 'note' }">
+        <view class="row between month">
+          <view class="step" @click="move(-1)"><image class="icon" src="/static/left.png" /></view>
+          <text class="heading">{{ monthly ? month.slice(0, 4) + ' 年' : monthLabel(month) }}</text>
+          <view class="step" @click="move(1)"><image class="icon" src="/static/right.png" /></view>
+        </view>
+        <view v-if="monthly" class="row grid">
+          <view v-for="date in months" :key="date" class="month-cell" @click="pick(date)">
+            <view class="month-button" :class="{ chosen: date === monthStart(day) }">
+              <text class="label" :class="{ today: date === monthStart(today) }">{{ Number(date.slice(5, 7)) }}月</text>
+            </view>
+          </view>
+        </view>
+        <view v-else class="row grid">
+          <view v-for="weekday in weekdays" :key="weekday" class="cell"><text class="muted">{{ weekday }}</text></view>
+          <view v-for="date in dates" :key="date" class="cell" @click="pick(date)">
+            <view class="circle" :class="{ chosen: !weekly && date === day, band: withinWeek(date), first: weekly && date === start, last: weekly && date === end }">
+              <text class="label" :class="{ faint: date.slice(0,7) !== month.slice(0,7) && !withinWeek(date), today: date === today }">{{ Number(date.slice(8)) }}</text>
+            </view>
+          </view>
+        </view>
+        <view class="row between foot">
+          <view class="grow">
+            <text class="muted">{{ monthly ? monthLabel(day) : weekly ? weekLabel(start) : day.replace(/-/g, '/') }}</text>
+          </view>
+          <text class="accept" @click="pick(today)">{{ monthly ? '本月' : weekly ? '本周' : '今天' }}</text>
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { dayKey, localDate, monthLabel, monthStart, pad, periodSchedule, shiftDay, shiftPeriod, weekLabel, weekStart, type Kind, type Schedule } from '../lib/notes'
+
+const props = defineProps<{ initial: Schedule; dateOnly: boolean }>()
+const emit = defineEmits<{ close: []; apply: [value: Schedule] }>()
+const kinds: Kind[] = ['note', 'todo', 'week', 'month', 'plan']
+const names = { note: '不设日期', todo: '指定日期', week: '指定周', month: '指定月', plan: '长期计划' }
+const weekdays = ['一', '二', '三', '四', '五', '六', '日']
+const today = dayKey()
+const kind = ref<Kind>(props.initial.kind)
+const deadline = props.initial.deadline
+const day = ref(props.initial.todo_date ?? dayKey(deadline ?? Date.now()))
+const month = ref(monthStart(day.value))
+const monthly = computed(() => kind.value === 'month')
+// 月份选择器只展示正在浏览的年份，选中后才更改待保存的月份。
+const months = computed(() => Array.from({ length: 12 }, (_, i) => month.value.slice(0, 5) + pad(i + 1) + '-01'))
+const weekly = computed(() => kind.value === 'week')
+const start = computed(() => weekStart(day.value))
+const end = computed(() => shiftDay(start.value, 6))
+const heading = computed(() => {
+  if (monthly.value && props.dateOnly) return '选择月份'
+  if (props.dateOnly) return weekly.value ? '选择周' : '选择日期'
+  return '待办'
+})
+
+// 月首或月末跨月时也完整高亮周一至周日。
+function withinWeek(date: string): boolean {
+  return weekly.value && date >= start.value && date <= end.value
+}
+
+// 始终显示完整周，允许直接点选相邻月的日期。
+const dates = computed(() => {
+  const first = weekStart(month.value)
+  return Array.from({ length: 42 }, (_, i) => shiftDay(first, i))
+})
+
+function noop() {}
+function move(step: number) {
+  if (kind.value === 'note') return
+  const next = shiftPeriod('month', month.value, monthly.value ? step * 12 : step)
+  month.value = next
+}
+function pick(date: string) {
+  if (kind.value === 'note') return
+  day.value = date
+  month.value = monthStart(date)
+}
+function confirm() {
+  if (kind.value === 'week' || kind.value === 'month') return emit('apply', periodSchedule(kind.value, day.value))
+  emit('apply', {
+    kind: kind.value,
+    todo_date: kind.value === 'todo' ? day.value : null,
+    deadline: kind.value === 'plan' ? localDate(day.value, 23, 59).getTime() : null
+  })
+}
+</script>
+
+<style>
+@import "../lib/panel.css";
+@import "../lib/sheet.css";
+.month { margin-top: 8px; }
+.step { width: 44px; height: 42px; align-items: center; justify-content: center; }
+.grid { flex-wrap: wrap; }
+.month-cell { width: 33.333%; height: 60px; align-items: center; justify-content: center; }
+.month-button { width: 78%; height: 42px; border-radius: 14px; align-items: center; justify-content: center; }
+.cell { width: 14.285%; height: 37px; align-items: center; justify-content: center; }
+.circle { width: 34px; height: 34px; border-radius: 17px; align-items: center; justify-content: center; }
+.chosen { background-color: #ffbf26; }
+.band { width: 100%; border-radius: 0; background-color: #ffdc82; }
+.first { border-top-left-radius: 17px; border-bottom-left-radius: 17px; }
+.last { border-top-right-radius: 17px; border-bottom-right-radius: 17px; }
+.faint { color: #bbc0c8; }
+.today { font-weight: bold; }
+.choices { margin-top: 12px; background-color: #f3f4f6; border-radius: 14px; padding: 4px; }
+.choice { flex: 1; align-items: center; justify-content: center; height: 40px; }
+.choice-name { font-size: 13px; color: #252830; }
+.selected { background-color: #ffffff; border-radius: 11px; }
+.blank { opacity: 0; }
+.foot { margin-top: 4px; }
+</style>

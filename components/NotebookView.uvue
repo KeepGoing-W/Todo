@@ -1,0 +1,93 @@
+<template>
+  <view class="screen" :style="{ paddingTop: top + 'px' }">
+    <view class="frame">
+      <view class="row header">
+        <view class="row header-side">
+          <view class="touch back" @click="emit('leave')"><image class="nav-icon" src="/static/arrow.png" /></view>
+        </view>
+        <text class="title grow">笔记管理</text>
+        <view class="row header-side end">
+          <view class="add" @click="emit('add')"><image class="plus" src="/static/plus.png" /></view>
+        </view>
+      </view>
+      <text v-if="failed" class="error" @click="emit('reload')">读取失败，点此重试</text>
+      <scroll-view :id="drag.listId" class="grow" :direction="active < 0 ? 'vertical' : 'none'" :show-scrollbar="false">
+        <view class="card">
+          <view v-for="(item, i) in rows" :key="item.key" :id="drag.listId + '-' + item.key" class="row item"
+            :class="{ divide: i > 0, lifted: active === i }" :style="{ transform: drag.transform(i) }"
+            :hover-class="active < 0 ? 'item-pressed' : 'none'" :hover-start-time="0" :hover-stay-time="80"
+            @touchstart="drag.start($event, i)" @touchmove="drag.move" @touchend="drag.end" @touchcancel="drag.cancel"
+            @click="openItem(item)">
+            <view class="grip"><view class="line" /><view class="line" /><view class="line" /></view>
+            <text class="label grow item-name" :max-lines="1">{{ item.name }}</text>
+            <text class="number">{{ failed ? '--' : counts[item.index] }}</text>
+            <image class="arrow" src="/static/right.png" />
+          </view>
+        </view>
+      </scroll-view>
+      <view class="row author-links">
+        <view class="author-link" hover-class="item-pressed" @click="openAuthor('contact')"><text class="link-text">联系作者</text></view>
+        <text class="separator">|</text>
+        <view class="author-link" hover-class="item-pressed" @click="openAuthor('pay')"><text class="link-text">打赏作者</text></view>
+      </view>
+      <text class="version" :style="{ marginBottom: bottom + 'px' }">版本 {{ versionName }}</text>
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { versionName } from '../manifest.json'
+import type { NotebookItem } from '../lib/folders'
+import { useNotebookDrag } from '../lib/notebookDrag'
+
+const info = uni.getWindowInfo()
+const top = info.statusBarHeight ?? 0
+const bottom = (info.safeAreaInsets?.bottom ?? 0) + 12
+const props = defineProps<{ counts: number[]; items: NotebookItem[]; failed: boolean }>()
+const emit = defineEmits<{
+  leave: []; reload: []; choose: [index: number]; add: []; reorder: [from: number, to: number]
+}>()
+const drag = useNotebookDrag(false, () => props.items, (from, to) => emit('reorder', from, to))
+const { active, rows } = drag
+
+// 两个笔记管理入口共用作者图片页。
+function openAuthor(type: string) {
+  uni.navigateTo({ url: '/pages/author/index?type=' + type })
+}
+
+function openItem(item: NotebookItem) {
+  if (!drag.allowClick()) return
+  if (item.folder) uni.navigateTo({ url: '/pages/folder/index?id=' + encodeURIComponent(item.folder.id) })
+  else emit('choose', item.index)
+}
+</script>
+
+<style>
+@import "../lib/panel.css";
+.screen { background-color: #f3f4f6; }
+.frame { padding: 0 18px; }
+.header { margin: 14px 0 20px; }
+.header-side { width: 44px; }
+.end { justify-content: flex-end; }
+.title { text-align: center; font-size: 17px; font-weight: bold; color: #191b21; height: 44px; line-height: 44px; }
+.back { margin-left: -6px; }
+.nav-icon { width: 24px; height: 24px; }
+.add { width: 36px; height: 36px; border-radius: 18px; background-color: #ffb400; align-items: center; justify-content: center; }
+.plus { width: 20px; height: 20px; }
+.error { font-size: 14px; color: #d6453e; padding: 10px 12px; margin-bottom: 12px; background-color: #fff3ed; border-radius: 12px; }
+.card { background-color: #ffffff; border-radius: 18px; padding: 0 6px; overflow: hidden; }
+.item { height: 60px; padding: 0 12px; border-radius: 14px; align-items: center; position: relative; background-color: #ffffff; transition-property: background-color; transition-duration: 120ms; }
+.item-pressed { background-color: #eceef1; }
+.lifted { z-index: 2; background-color: #fff5dc; box-shadow: 0 3px 10px rgba(46,40,22,0.14); }
+.grip { margin-right: 12px; }
+.line { width: 15px; height: 2px; margin: 1.5px 0; border-radius: 1px; background-color: #b9bec7; }
+.author-links { justify-content: center; padding-top: 8px; }
+.author-link { height: 44px; padding: 0 14px; justify-content: center; border-radius: 12px; }
+.link-text { font-size: 14px; color: #596273; }
+.separator { font-size: 13px; color: #b9bec7; }
+.version { text-align: center; font-size: 12px; line-height: 18px; color: #858b96; }
+.divide { border-top: 1px solid #eff0f3; }
+.item-name { font-size: 16px; color: #252830; overflow: hidden; text-overflow: ellipsis; line-height: 60px; }
+.number { font-size: 14px; color: #828894; line-height: 60px; }
+.arrow { width: 16px; height: 16px; opacity: 0.4; margin-left: 8px; }
+</style>

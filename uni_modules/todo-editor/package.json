@@ -1,0 +1,8 @@
+{
+  "id": "todo-editor",
+  "displayName": "ToDo 编辑器",
+  "version": "1.0.0",
+  "description": "读取正文编辑时的光标位置",
+  "dcloudext": { "type": "uts" },
+  "uni_modules": { "dependencies": [] }
+}

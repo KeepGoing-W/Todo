@@ -1,0 +1,6 @@
+unpackage/
+.hbuilderx/
+node_modules/
+*.keystore
+*.jks
+*.idsig

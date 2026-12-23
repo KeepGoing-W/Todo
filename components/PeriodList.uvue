@@ -1,0 +1,134 @@
+<template>
+  <view class="period-list">
+    <view class="overview">
+      <view class="row date-navigation" :class="{ 'date-locked': selecting }">
+        <view class="touch" @click="emit('change', shiftPeriod(period, start, -1))"><image class="icon" src="/static/left.png" /></view>
+        <text class="date-label" @click="emit('calendar')">{{ label }}</text>
+        <view class="touch" @click="emit('change', shiftPeriod(period, start, 1))"><image class="icon" src="/static/right.png" /></view>
+        <text class="today" @click="emit('change', dayKey())">本{{ unit }}</text>
+      </view>
+      <TaskProgress :label="(current ? '本' : '该') + unit + '进度'" :done="done.length" :total="items.length" />
+    </view>
+    <scroll-view :key="periodKey" :id="'cards-' + periodKey" class="list" direction="vertical" :scroll-top="initialTop" :show-scrollbar="false" @scroll="scroll">
+      <view v-for="group in rendered" :key="group.id">
+        <view v-if="group.heading" class="row group" @click="toggleGroup(group.id)">
+          <text class="group-name" :class="{ older: group.id === 'previous' }">{{ group.heading }}（{{ group.cards.length }}）</text>
+          <image v-if="group.id === 'previous' || group.id === 'done'" class="arrow" :class="{ expanded: group.open }" src="/static/right.png" />
+        </view>
+        <view v-if="group.open">
+          <view :style="{ height: group.before + 'px' }" />
+          <NoteCard v-for="note in group.rows" :key="note.id" :card-id="prefix + note.id"
+            :note="note" :now="now" :open-id="openId"
+            :selecting="selecting" :selected="selected.has(note.id)"
+            @reveal="emit('reveal', $event)" @edit="emit('edit', $event)" @toggle="emit('toggle', $event)"
+            @schedule="emit('schedule', $event)" @remove="emit('remove', $event)"
+            @longpress="emit('longpress', $event)" @select="emit('select', $event)" />
+          <view :style="{ height: group.after + 'px' }" />
+        </view>
+      </view>
+      <view v-if="!items.length" class="empty">
+        <image class="art" src="/static/empty.png" />
+        <text class="empty-title">{{ rangeName }}暂无待办</text>
+        <text class="hint">{{ prefix === 'folder-' ? '回首页选择「每' + unit + '待办」添加任务' : '轻点右下角的 ＋，安排' + rangeName }}</text>
+      </view>
+      <view class="spacer" />
+    </scroll-view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, inject, ref, watch } from 'vue'
+import { useCardWindow, type ListPositions } from '../lib/cardWindow'
+import TaskProgress from './TaskProgress.uvue'
+import NoteCard from './NoteCard.uvue'
+import { dayKey, inPeriod, monthLabel, periodStart, shiftPeriod, sortNotes, weekLabel, type Note, type NoteIndex, type Period } from '../lib/notes'
+
+const props = defineProps<{
+  notes: NoteIndex[]; viewport?: number; period: Period; start: string; now: number; openId: string; prefix: string
+  selectedIds: string[]
+}>()
+const emit = defineEmits<{
+  scope: [items: NoteIndex[]]; loaded: [cards: Note[]]; failure: []
+  change: [day: string]; calendar: []; reveal: [id: string]; edit: [id: string]
+  toggle: [note: Note]; schedule: [note: Note]; remove: [note: Note]
+  longpress: [note: Note]; select: [note: Note]
+}>()
+const selected = computed(() => new Set(props.selectedIds))
+const selecting = computed(() => selected.value.size > 0)
+const today = computed(() => dayKey(props.now))
+const unit = computed(() => props.period === 'month' ? '月' : '周')
+const rangeName = computed(() => props.period === 'month' ? '这个月' : '这一周')
+const current = computed(() => props.start === periodStart(props.period, today.value))
+const label = computed(() => props.period === 'month' ? monthLabel(props.start) :
+  weekLabel(props.start, props.start.slice(0, 4) === today.value.slice(0, 4)))
+const items = computed(() => sortNotes(inPeriod(props.notes, props.period, props.start)))
+const pinned = computed(() => items.value.filter(n => n.pinned_at != null))
+const pending = computed(() => items.value.filter(n => n.completed_at == null && n.pinned_at == null))
+const done = computed(() => items.value.filter(n => n.completed_at != null))
+// 按周、月及起始日期分别恢复分组，确保原偏移仍对应同一段列表。
+const positions = inject<ListPositions>('homeListPositions', new Map())
+const periodKey = computed(() => props.period + props.start)
+const showPrevious = ref(false)
+const showDone = ref(true)
+
+// 仅本周或本月显示往期未完成项，保留原日期，不计入进度。
+const previous = computed(() => {
+  if (!current.value) return [] as NoteIndex[]
+  return props.notes.filter(n => n.kind === props.period && n.completed_at == null &&
+    n.todo_date != null && n.todo_date < props.start)
+})
+const sortedPrevious = computed(() => sortNotes(previous.value))
+const groups = computed(() => [
+  { id: 'pinned', heading: '置顶', cards: pinned.value, open: true },
+  { id: 'previous', heading: '往' + unit.value + '未完成', cards: showPrevious.value ? sortedPrevious.value : previous.value, open: showPrevious.value },
+  { id: 'pending', heading: previous.value.length || pinned.value.length ? '本' + unit.value + '待办' : '', cards: pending.value, open: true },
+  { id: 'done', heading: '已完成', cards: done.value.filter(n => n.pinned_at == null), open: showDone.value }
+].filter(group => group.cards.length > 0))
+
+// 折叠组不参与全选。
+watch(groups, value => emit('scope', value.filter(g => g.open).flatMap(g => g.cards)), { immediate: true })
+
+watch(periodKey, id => {
+  const saved = positions.get(id)
+  showPrevious.value = saved?.previous ?? false
+  showDone.value = saved?.done ?? true
+}, { immediate: true })
+
+// 完整分组用于统计，只挂载当前窗口内的卡片。
+const { groups: rendered, cards, scroll, failed, height, initialTop } = useCardWindow(
+  () => periodKey.value, () => groups.value, () => emit('reveal', ''), positions
+)
+watch(() => props.viewport, value => { if (value) height.value = value }, { immediate: true })
+watch(cards, value => emit('loaded', value), { immediate: true })
+watch(failed, value => { if (value) emit('failure') }, { immediate: true })
+
+// 多选期间保持选中的卡片可见。
+function toggleGroup(id: string) {
+  if (selecting.value) return
+  if (id === 'previous') showPrevious.value = !showPrevious.value
+  if (id === 'done') showDone.value = !showDone.value
+  positions.set(periodKey.value, {
+    top: positions.get(periodKey.value)?.top ?? 0,
+    previous: showPrevious.value, done: showDone.value
+  })
+}
+
+</script>
+
+<style>
+@import "../lib/panel.css";
+@import "../lib/overview.css";
+.period-list { flex: 1; }
+.overview { margin: 4px 8px 10px; }
+.list { flex: 1; }
+.group { padding: 0 14px; height: 42px; justify-content: space-between; }
+.group-name { font-size: 14px; font-weight: bold; color: #626873; }
+.older { color: #ba5d36; }
+.arrow { width: 16px; height: 16px; opacity: 0.55; }
+.expanded { transform: rotate(90deg); }
+.empty { align-items: center; padding-top: 48px; }
+.art { width: 178px; height: 150px; }
+.empty-title { margin-top: 16px; color: #343841; font-size: 19px; font-weight: bold; }
+.hint { margin-top: 9px; color: #838995; font-size: 14px; }
+.spacer { height: 120px; }
+</style>

@@ -1,0 +1,8 @@
+{
+  "id": "todo-sqlite",
+  "displayName": "ToDo 本地笔记",
+  "version": "1.0.0",
+  "description": "Android 应用私有 SQLite",
+  "dcloudext": { "type": "uts" },
+  "uni_modules": { "dependencies": [] }
+}

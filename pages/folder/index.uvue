@@ -1,0 +1,266 @@
+<template>
+  <view class="screen" :style="{ paddingTop: top + 'px' }">
+    <view class="frame" @click="closeActions">
+      <SelectionHeader :count="selectedIds.length" :all="allSelected" @cancel="clearSelection" @all="toggleAll">
+        <view class="row header">
+          <view class="row header-side">
+            <view class="touch back" @click="leave"><image class="nav-icon" src="/static/arrow.png" /></view>
+          </view>
+          <text class="title grow" :max-lines="1">{{ title }}</text>
+          <view class="row header-side end">
+            <view class="touch" @click.stop="openSettings"><text class="setting-text">设置</text></view>
+          </view>
+        </view>
+      </SelectionHeader>
+      <DailyOverview v-if="builtin === 'todo'" class="date-bar" :selecting="selecting" :day="day" :now="now" :items="items"
+        @change="day = $event" @calendar="calendar = true" />
+      <view v-if="failed" class="empty" @click="reload"><text class="label">读取失败，点此重试</text></view>
+      <PeriodList v-else-if="period" @scope="periodScope = $event" class="folder-period" :notes="notes" :period="period" :start="start" :now="now"
+        :open-id="openId" prefix="folder-" :selected-ids="selectedIds"
+        @change="selectDate" @calendar="calendar = true" @reveal="reveal" @edit="edit" @toggle="toggle"
+        @schedule="startSchedule" @remove="remove" @longpress="enterSelecting" @select="toggleSelected" />
+      <view v-else-if="items.length === 0" class="empty">
+        <image class="art" src="/static/empty.png" />
+        <text class="empty-title">{{ emptyTitle }}</text>
+        <text class="hint">{{ emptyHint }}</text>
+      </view>
+      <scroll-view v-else id="cards-folder" class="folder-list" direction="vertical" @scroll="scroll" :show-scrollbar="false">
+        <view v-for="group in rendered" :key="group.id">
+          <text v-if="group.heading" class="pin-heading">{{ group.heading }}</text>
+          <view :style="{ height: group.before + 'px' }" />
+          <NoteCard v-for="note in group.rows" :key="note.id"
+            :card-id="'folder-' + note.id" :note="note" :now="now" :open-id="openId"
+            :selecting="selecting" :selected="selected.has(note.id)"
+            @reveal="reveal" @edit="edit" @toggle="toggle" @schedule="startSchedule" @remove="remove"
+            @longpress="enterSelecting" @select="toggleSelected" />
+          <view :style="{ height: group.after + 'px' }" />
+        </view>
+        <view class="spacer" />
+      </scroll-view>
+    </view>
+    <SelectionBar :ids="selectedIds" :pinned="allPinned" :moving="moving"
+      :folder-id="folderId" @move="moving = $event" @done="reload" />
+    <ScheduleSheet v-if="target" :initial="initial" :date-only="false"
+      @close="target = null" @apply="applyChange" />
+    <ScheduleSheet v-if="calendar" :initial="calendarInitial" :date-only="true"
+      @close="calendar = false" @apply="changeDay" />
+    <view v-if="panel" class="shade" @click="closeSettings">
+      <view class="sheet" @click.stop="noop">
+        <view class="row between sheet-head">
+          <text class="heading">{{ renaming ? '重命名文件夹' : canRename ? '文件夹设置' : '设置' }}</text>
+          <view class="touch" @click="closeSettings"><image class="icon" src="/static/close.png" /></view>
+        </view>
+        <view v-if="renaming">
+          <input class="name-input" :value="draft" :maxlength="-1" :focus="renaming" placeholder="文件夹名称"
+            placeholder-style="color:#b7bbc3" @input="inputName" />
+          <view class="row between rename-actions">
+            <text class="cancel" @click="cancelRename">取消</text>
+            <text class="accept" @click="saveName">保存</text>
+          </view>
+        </view>
+        <view v-else-if="canRename">
+          <view class="option" @click="startRename"><text class="label">重命名文件夹</text></view>
+          <view v-if="isFolder" class="option" @click="askDeleteFolder"><text class="danger">删除文件夹</text></view>
+        </view>
+        <view v-else class="default-tip"><text class="muted">此文件夹不支持修改</text></view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, shallowRef, watch } from 'vue'
+import { onLoad, onShow, onHide, onUnload, onBackPress } from '@dcloudio/uni-app'
+import SelectionHeader from '../../components/SelectionHeader.uvue'
+import SelectionBar from '../../components/SelectionBar.uvue'
+import { useSelection } from '../../lib/selection'
+import { useCardWindow } from '../../lib/cardWindow'
+import NoteCard from '../../components/NoteCard.uvue'
+import ScheduleSheet from '../../components/ScheduleSheet.uvue'
+import DailyOverview from '../../components/DailyOverview.uvue'
+import PeriodList from '../../components/PeriodList.uvue'
+import { useCalendar, useCardActions } from '../../lib/scheduling'
+import { byNewest, pinGroups, onDay, sortNotes, tabTypes, type NoteIndex, type Note, type Schedule } from '../../lib/notes'
+import { readNotes, removeFolder } from '../../lib/storage'
+import { canRenameCategory, useFolders } from '../../lib/folders'
+
+const top = uni.getWindowInfo().statusBarHeight ?? 0
+const folderId = ref('')
+const builtin = ref('')
+const notes = ref<Note[]>([])
+const failed = ref(false)
+const now = ref(Date.now())
+const { day, period, start, calendarInitial, selectDate } = useCalendar(now, () => builtin.value)
+const { openId, reveal, closeActions, toggle, remove, target, initial, startSchedule, applyChange } =
+  useCardActions(reload)
+const panel = ref('')
+const renaming = ref(false)
+const draft = ref('')
+const calendar = ref(false)
+const { folders, categoryNames, reloadFolders, renameFolder } = useFolders()
+const folder = computed(() => folders.value.find(item => item.id === folderId.value) ?? null)
+const isFolder = computed(() => !builtin.value && folder.value != null)
+const canRename = computed(() => isFolder.value || canRenameCategory(builtin.value))
+const title = computed(() => {
+  if (builtin.value) return categoryNames.value[tabTypes.indexOf(builtin.value)]
+  return folder.value?.name ?? '文件夹'
+})
+const items = computed(() => {
+  if (builtin.value === 'all') return notes.value.slice().sort(byNewest)
+  if (builtin.value === 'todo') return sortNotes(notes.value.filter(n => onDay(n, day.value)), true)
+  if (builtin.value === 'plan') return sortNotes(notes.value.filter(n => n.kind === 'plan'), true)
+  return notes.value.filter(n => n.folder_id === folderId.value).sort(byNewest)
+})
+const grouped = computed(() => pinGroups(items.value))
+const { groups: rendered, scroll } = useCardWindow(() => 'folder', () => grouped.value, closeActions, new Map())
+const periodScope = shallowRef<NoteIndex[]>([])
+const emptyTitle = computed(() => {
+  if (builtin.value === 'all') return '还没有笔记'
+  if (builtin.value === 'todo') return '这一天暂无待办'
+  if (builtin.value === 'plan') return '还没有长期计划'
+  return '这个文件夹还没有笔记'
+})
+const emptyHint = computed(() => {
+  if (builtin.value === 'all') return '回首页轻点右下角的 ＋，记下第一个想法'
+  if (builtin.value === 'todo') return '回首页轻点右下角的 ＋，安排这一天'
+  if (builtin.value === 'plan') return '回首页轻点右下角的 ＋，设定一个目标'
+  return '在编辑页点击「选择文件夹」把笔记放进来'
+})
+
+function reload() {
+  closeActions()
+  clearSelection()
+  now.value = Date.now()
+  reloadFolders()
+  try {
+    notes.value = readNotes()
+    failed.value = false
+  } catch { failed.value = true }
+}
+function leave() {
+  if (getCurrentPages().length > 1) {
+    uni.navigateBack({ fail: () => uni.reLaunch({ url: '/pages/home/index' }) })
+  } else uni.reLaunch({ url: '/pages/home/index' })
+}
+
+const { selectedIds, selected, selecting, allSelected, allPinned, moving, enterSelecting,
+  toggleSelected, clearSelection, toggleAll, dismissSelection } = useSelection(
+  () => period.value ? periodScope.value : items.value, closeActions
+)
+watch(start, clearSelection)
+
+function edit(id: string) {
+  if (failed.value) return reload()
+  closeActions()
+  uni.navigateTo({ url: '/pages/editor/index?id=' + encodeURIComponent(id) })
+}
+function changeDay(value: Schedule) {
+  if (value.todo_date) selectDate(value.todo_date)
+  calendar.value = false
+}
+
+function noop() {}
+function openSettings() {
+  renaming.value = false
+  panel.value = 'settings'
+}
+function closeSettings() {
+  panel.value = ''
+  renaming.value = false
+  uni.hideKeyboard()
+}
+function cancelRename() {
+  renaming.value = false
+  uni.hideKeyboard()
+}
+function startRename() {
+  if (!canRename.value) return
+  draft.value = title.value
+  renaming.value = true
+}
+function inputName(event: any) {
+  draft.value = event.detail.value
+}
+function saveName() {
+  if (!canRename.value) return
+  if (draft.value.trim() === title.value) return cancelRename()
+  if (renameFolder(builtin.value, folder.value, draft.value)) closeSettings()
+}
+function askDeleteFolder() {
+  const current = folder.value
+  if (!isFolder.value || !current) return
+  uni.showModal({
+    title: '删除文件夹？',
+    content: '文件夹内的笔记会保留在「全部笔记」中。',
+    confirmText: '删除',
+    confirmColor: '#d94242',
+    success: res => {
+      if (!res.confirm) return
+      try {
+        removeFolder(current.id)
+        closeSettings()
+        leave()
+      } catch {
+        uni.showToast({ title: '删除失败，请重试', icon: 'none' })
+      }
+    }
+  })
+}
+
+let timer = 0
+function stopTimer() {
+  clearInterval(timer)
+  timer = 0
+}
+onLoad(options => {
+  const type = options?.type ?? ''
+  builtin.value = tabTypes.includes(type) ? type : ''
+  folderId.value = builtin.value ? '' : options?.id ?? ''
+  if ((builtin.value === 'todo' || period.value) && options?.day) selectDate(options.day)
+})
+onShow(() => {
+  reload()
+  stopTimer()
+  timer = setInterval(() => { now.value = Date.now() }, 10000)
+})
+onHide(stopTimer)
+onUnload(stopTimer)
+onBackPress(() => {
+  if (target.value || calendar.value) {
+    target.value = null
+    calendar.value = false
+    return true
+  }
+  if (dismissSelection()) return true
+  if (!panel.value) return false
+  if (renaming.value) cancelRename()
+  else closeSettings()
+  return true
+})
+</script>
+
+<style>
+@import "../../lib/panel.css";
+@import "../../lib/sheet.css";
+.screen { background-color: #f3f4f6; }
+.frame { padding: 0 18px; }
+.header { margin: 14px 0 14px; }
+.header-side { width: 44px; }
+.end { justify-content: flex-end; }
+.title { text-align: center; font-size: 17px; font-weight: bold; color: #191b21; height: 44px; line-height: 44px; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.back { margin-left: -6px; }
+.nav-icon { width: 24px; height: 24px; }
+.setting-text { font-size: 15px; color: #292b31; }
+.date-bar { margin: 0 0 10px; }
+.folder-list { flex: 1; margin: 0 -8px; }
+.folder-period { margin: -4px -8px 0; }
+.empty { flex: 1; align-items: center; justify-content: center; padding-bottom: 100px; }
+.art { width: 178px; height: 150px; }
+.empty-title { margin-top: 16px; color: #343841; font-size: 19px; font-weight: bold; }
+.hint { margin-top: 9px; color: #838995; font-size: 14px; }
+.spacer { height: 96px; }
+.danger { color: #d6453e; font-size: 16px; }
+.name-input { height: 48px; padding: 0 2px; margin: 4px 0 8px; font-size: 16px; color: #191b21; background-color: transparent; border-bottom: 1px solid #d9dce2; border-radius: 0; }
+.rename-actions { margin-top: 4px; }
+.default-tip { padding: 18px 12px 22px; align-items: center; }
+</style>

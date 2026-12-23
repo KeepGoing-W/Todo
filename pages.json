@@ -1,0 +1,15 @@
+{
+  "pages": [
+    { "path": "pages/home/index", "style": { "navigationBarTitleText": "ToDo", "app-plus": { "softinputMode": "adjustResize" } } },
+    { "path": "pages/author/index", "style": { "navigationBarTitleText": "作者" } },
+    { "path": "pages/notebooks/index", "style": { "navigationBarTitleText": "笔记本", "backgroundColor": "#f3f4f6", "app-plus": { "softinputMode": "adjustResize" } } },
+    { "path": "pages/folder/index", "style": { "navigationBarTitleText": "文件夹", "backgroundColor": "#f3f4f6", "app-plus": { "softinputMode": "adjustResize" } } },
+    { "path": "pages/search/index", "style": { "navigationBarTitleText": "搜索", "backgroundColor": "#f3f4f6", "app-plus": { "softinputMode": "adjustResize" } } },
+    { "path": "pages/editor/index", "style": { "navigationBarTitleText": "编辑笔记", "backgroundColor": "#ffffff", "app-plus": { "softinputMode": "adjustResize" } } }
+  ],
+  "globalStyle": {
+    "navigationStyle": "custom",
+    "backgroundColor": "#f3f4f6",
+    "navigationBarTextStyle": "black"
+  }
+}

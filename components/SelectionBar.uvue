@@ -1,0 +1,108 @@
+<template>
+  <view class="selection" :class="{ inactive: !ids.length }">
+    <view class="row bar" :class="{ visible: ids.length > 0 }">
+      <view class="action" @click.stop="openMove">
+        <text class="caption">移动</text>
+      </view>
+      <view class="action" @click.stop="togglePin">
+        <text class="caption">{{ shownPinned ? '取消置顶' : '置顶' }}</text>
+      </view>
+      <view class="action" @click.stop="askDeleteSelected">
+        <text class="caption danger">删除</text>
+      </view>
+    </view>
+    <view v-if="moving" class="shade" @click="closeMove">
+      <view class="sheet" @click.stop="noop">
+        <view class="row between sheet-head">
+          <text class="heading">移动到文件夹</text>
+          <view class="touch" @click="closeMove"><image class="icon" src="/static/close.png" /></view>
+        </view>
+        <view v-if="targetFolders.length === 0" class="default-tip"><text class="muted">暂无可移动的文件夹</text></view>
+        <scroll-view v-else direction="vertical" :show-scrollbar="false" :style="{ height: Math.min(targetFolders.length, 6) * 57 + 'px' }">
+          <view v-for="folder in targetFolders" :key="folder.id" class="option" @click="moveSelected(folder.id)">
+            <text class="label grow move-name" :max-lines="1">{{ folder.name }}</text>
+          </view>
+        </scroll-view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { ref, watchEffect } from 'vue'
+import { deleteNotes, moveNotes, pinNotes, readFolders, type Folder } from '../lib/storage'
+
+const props = defineProps<{ ids: string[]; pinned: boolean; moving: boolean; folderId?: string }>()
+const emit = defineEmits<{ done: []; move: [open: boolean] }>()
+const targetFolders = ref<Folder[]>([])
+const shownPinned = ref(false)
+watchEffect(() => {
+  if (props.ids.length) shownPinned.value = props.pinned
+})
+
+function noop() {}
+function closeMove() { emit('move', false) }
+// 只向自建文件夹移动，排除当前目录。
+function openMove() {
+  if (!props.ids.length) return
+  try {
+    targetFolders.value = readFolders().filter(item => item.id !== props.folderId)
+    emit('move', true)
+  } catch {
+    uni.showToast({ title: '读取文件夹失败', icon: 'none' })
+  }
+}
+function moveSelected(id: string) {
+  try {
+    moveNotes(props.ids, id)
+    emit('done')
+  } catch {
+    uni.showToast({ title: '移动失败，请重试', icon: 'none' })
+  }
+}
+// 混选时仅置顶普通项，已有置顶项保持原顺序。
+function togglePin() {
+  if (!props.ids.length) return
+  try {
+    pinNotes(props.ids, !props.pinned)
+    uni.showToast({ title: props.pinned ? '已取消置顶' : '已置顶', icon: 'none' })
+    emit('done')
+  } catch {
+    uni.showToast({ title: '操作失败，请重试', icon: 'none' })
+  }
+}
+function askDeleteSelected() {
+  const ids = props.ids.slice()
+  if (ids.length === 0) return
+  uni.showModal({
+    title: '删除选中的 ' + ids.length + ' 条笔记？',
+    content: '删除后无法恢复。',
+    confirmText: '删除',
+    confirmColor: '#d94242',
+    success: res => {
+      if (!res.confirm) return
+      try {
+        deleteNotes(ids)
+      } catch {
+        uni.showToast({ title: '删除失败，请重试', icon: 'none' })
+        return
+      }
+      emit('done')
+    }
+  })
+}
+</script>
+
+<style>
+@import "../lib/panel.css";
+@import "../lib/sheet.css";
+.selection { position: absolute; left: 0; right: 0; bottom: 0; }
+.inactive { pointer-events: none; }
+.bar { width: 100%; padding: 6px 0 14px; background-color: #ffffff; border-top: 1px solid #e6e8ec; opacity: 0; transform: translateY(76px); transition-property: opacity, transform; transition-duration: 190ms; transition-timing-function: ease-out; }
+.visible { opacity: 1; transform: translateY(0px); }
+.action { flex: 1; height: 48px; align-items: center; justify-content: center; }
+.caption { font-size: 16px; color: #23252a; }
+.danger { color: #d6453e; }
+.move-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.default-tip { padding: 18px 12px 22px; align-items: center; }
+</style>

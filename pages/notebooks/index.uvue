@@ -1,0 +1,67 @@
+<template>
+  <view class="page">
+    <NotebookView :counts="counts" :items="items" :failed="failed || foldersFailed" @reorder="moveNotebook"
+      @leave="leave" @choose="openDefault" @reload="reload" @add="creating = true" />
+    <FolderDialog v-if="creating" @close="creating = false" @confirm="addCreatedFolder" />
+  </view>
+</template>
+
+<script setup lang="ts">
+import NotebookView from '../../components/NotebookView.uvue'
+import FolderDialog from '../../components/FolderDialog.uvue'
+import { computed, ref } from 'vue'
+import { onLoad, onShow, onBackPress } from '@dcloudio/uni-app'
+import { dayKey, monthStart, weekStart, type Note } from '../../lib/notes'
+import { openCategory, tabCounts, useNotebooks } from '../../lib/folders'
+import { readNotes } from '../../lib/storage'
+
+const day = ref(dayKey())
+const notes = ref<Note[]>([])
+const creating = ref(false)
+const { folders, foldersFailed, items, reloadNotebooks, addFolder, moveNotebook } = useNotebooks()
+const failed = ref(false)
+const week = computed(() => weekStart(day.value))
+const month = computed(() => monthStart(day.value))
+const counts = computed(() => tabCounts(notes.value, day.value, week.value, month.value, folders.value))
+
+function reload() {
+  reloadNotebooks()
+  try {
+    notes.value = readNotes()
+    failed.value = false
+  } catch { failed.value = true }
+}
+function openDefault(index: number) {
+  openCategory(index, day.value, week.value, month.value)
+}
+let returning = false
+function addCreatedFolder(name: string) {
+  if (addFolder(name)) creating.value = false
+}
+// 独立入口沿用页面栈返回。
+function leave() {
+  if (returning) return
+  returning = true
+  const retry = () => { returning = false }
+  if (getCurrentPages().length > 1) uni.navigateBack({ animationType: 'none', fail: retry })
+  else uni.reLaunch({ url: '/pages/home/index', fail: retry })
+}
+
+onLoad(options => {
+  if (options?.day) day.value = options.day
+})
+onShow(reload)
+onBackPress(event => {
+  if (event.from === 'navigateBack') return false
+  if (creating.value) {
+    creating.value = false
+    return true
+  }
+  leave()
+  return true
+})
+</script>
+
+<style>
+.page { flex: 1; }
+</style>

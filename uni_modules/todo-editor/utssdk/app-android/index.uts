@@ -1,0 +1,18 @@
+import EditText from 'android.widget.EditText'
+import { UTSAndroid } from 'io.dcloud.uts'
+import Checklist from 'uts.sdk.modules.todoEditor.Checklist'
+
+// 仅绑定笔记正文，标题和其他输入框沿用默认行为。
+export function attachChecklist(elementId: string): boolean {
+  const field = uni.getElementById(elementId)?.getAndroidView<EditText>()
+  if (field == null) return false
+  Checklist.attach(field)
+  return true
+}
+
+// 手动移动光标不会触发 input，保留焦点时直接读取当前选区起点。
+export function focusedCursor(): number {
+  const field = UTSAndroid.getUniActivity()?.getCurrentFocus()
+  if (field instanceof EditText) return field.getSelectionStart()
+  return -1
+}

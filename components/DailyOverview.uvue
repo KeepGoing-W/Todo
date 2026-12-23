@@ -1,0 +1,27 @@
+<template>
+  <view class="overview">
+    <view class="row date-navigation" :class="{ 'date-locked': selecting }">
+      <view class="touch" @click="emit('change', shiftDay(day, -1))"><image class="icon" src="/static/left.png" /></view>
+      <text class="date-label" @click="emit('calendar')">{{ dateLabel }}</text>
+      <view class="touch" @click="emit('change', shiftDay(day, 1))"><image class="icon" src="/static/right.png" /></view>
+      <text class="today" @click="emit('change', dayKey())">今天</text>
+    </view>
+    <TaskProgress :label="day === dayKey(now) ? '今日进度' : '当日进度'" :done="done" :total="items.length" />
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { dayKey, localDate, shiftDay, type NoteIndex } from '../lib/notes'
+import TaskProgress from './TaskProgress.uvue'
+
+const props = defineProps<{ day: string; now: number; items: NoteIndex[]; selecting: boolean }>()
+const emit = defineEmits<{ change: [day: string]; calendar: [] }>()
+const dateLabel = computed(() => props.day.replace(/-/g, '/') + '  周' + '日一二三四五六'[localDate(props.day).getDay()])
+const done = computed(() => props.items.filter(n => n.completed_at != null).length)
+</script>
+
+<style>
+@import "../lib/panel.css";
+@import "../lib/overview.css";
+</style>

@@ -1,0 +1,48 @@
+<template>
+  <SearchView :source="notes" :failed="failed" :now="now" :progress="1" :ready="true"
+    :origin="null" :return-request="returnRequest"
+    @change="syncNotes" @reload="reload" @leave="leave" />
+</template>
+
+<script setup lang="ts">
+import { ref } from 'vue'
+import { onShow, onHide, onUnload, onBackPress } from '@dcloudio/uni-app'
+import SearchView from '../../components/SearchView.uvue'
+import { readNotes } from '../../lib/storage'
+import type { Note } from '../../lib/notes'
+
+const notes = ref<Note[]>([])
+const failed = ref(false)
+const now = ref(Date.now())
+const returnRequest = ref(0)
+let timer = 0
+
+// 保留独立搜索路由的数据和返回处理。
+function syncNotes(items: Note[]) {
+  notes.value = items
+}
+function reload() {
+  now.value = Date.now()
+  try {
+    notes.value = readNotes()
+    failed.value = false
+  } catch { failed.value = true }
+}
+function leave() {
+  if (getCurrentPages().length > 1) uni.navigateBack({ animationType: 'none' })
+  else uni.reLaunch({ url: '/pages/home/index' })
+}
+function stop() { clearInterval(timer) }
+onShow(() => {
+  reload()
+  stop()
+  timer = setInterval(() => { now.value = Date.now() }, 10000)
+})
+onBackPress(event => {
+  if (event.from === 'navigateBack') return false
+  returnRequest.value++
+  return true
+})
+onHide(stop)
+onUnload(stop)
+</script>

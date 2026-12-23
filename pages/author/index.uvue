@@ -1,0 +1,41 @@
+<template>
+  <view class="screen" :style="{ paddingTop: top + 'px', paddingBottom: bottom + 'px' }">
+    <view class="frame">
+      <view class="row header">
+        <view class="touch" @click="leave"><image class="back-icon" src="/static/arrow.png" /></view>
+        <text class="grow title">{{ isPay ? '打赏作者' : '联系作者' }}</text>
+        <view class="touch" />
+      </view>
+      <image class="grow poster" mode="aspectFit" :src="isPay ? '/static/pay.jpg' : '/static/addAuthor.jpg'" />
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { ref } from 'vue'
+import { onLoad } from '@dcloudio/uni-app'
+
+const info = uni.getWindowInfo()
+const top = info.statusBarHeight ?? 0
+const bottom = (info.safeAreaInsets?.bottom ?? 0) + 20
+const isPay = ref(false)
+
+// 返回打开图片的笔记管理界面。
+function leave() {
+  uni.navigateBack()
+}
+
+onLoad(options => {
+  isPay.value = options?.type === 'pay'
+})
+</script>
+
+<style>
+@import "../../lib/panel.css";
+.screen { background-color: #f3f4f6; }
+.frame { padding: 0 18px; }
+.header { margin: 14px -6px 20px; }
+.back-icon { width: 24px; height: 24px; }
+.title { text-align: center; font-size: 17px; font-weight: bold; color: #191b21; }
+.poster { width: 100%; }
+</style>

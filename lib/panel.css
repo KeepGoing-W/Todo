@@ -1,0 +1,12 @@
+.row { flex-direction: row; align-items: center; }
+.between { justify-content: space-between; }
+.icon { width: 22px; height: 22px; }
+.label { font-size: 16px; color: #252830; }
+.grow { flex: 1; }
+.touch { width: 44px; height: 44px; align-items: center; justify-content: center; }
+.frame { width: 100%; max-width: 680px; flex: 1; }
+.screen { flex: 1; align-items: center; }
+.transition-layer { position: absolute; left: 0; right: 0; top: 0; bottom: 0; }
+.motion-paper { overflow: hidden; }
+.motion-scrim { background-color: #141924; }
+.pin-heading { height: 42px; line-height: 42px; padding: 0 14px; font-size: 15px; font-weight: bold; color: #41454d; }

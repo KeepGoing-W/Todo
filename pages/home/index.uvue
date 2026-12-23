@@ -1,0 +1,346 @@
+<template>
+  <view class="screen" :style="{ paddingTop: top + 'px' }">
+    <view class="frame" @click="closeActions">
+      <SelectionHeader :count="selectedIds.length" :all="allSelected" @cancel="clearSelection" @all="toggleAll">
+        <view class="row between header">
+          <view id="notebook-button" class="book" @click="openNotebook"><image class="icon" src="/static/book.png" /></view>
+          <view id="search-entry" class="row search" :style="{ opacity: searchOrigin && progress > 0 ? 0 : 1 }" @click="openSearch">
+            <image class="search-icon" src="/static/search.png" />
+            <text class="search-hint">搜索</text>
+          </view>
+        </view>
+      </SelectionHeader>
+      <scroll-view :id="drag.listId" class="row tabs" :direction="active < 0 ? 'horizontal' : 'none'" :show-scrollbar="false">
+        <view v-for="(item, i) in rows" :key="item.key" :id="drag.listId + '-' + item.key" class="row tab"
+          :class="{ spaced: i > 0, lifted: active === i }" :style="{ transform: drag.transform(i) }"
+          @touchstart="drag.start($event, i)" @touchmove="drag.move" @touchend="drag.end" @touchcancel="drag.cancel"
+          @click="chooseTab(item.index)">
+          <view class="transition-layer tab-fill" :class="{ current: tab === item.index && active !== i }" />
+          <text class="tab-text" :max-lines="1" :class="{ bold: tab === item.index }">{{ item.name }}</text>
+          <text class="count">{{ counts[item.index] }}</text>
+        </view>
+      </scroll-view>
+      <view class="tab-body" :style="bodyStyle">
+        <DailyOverview v-if="shownTab === 1" class="date-bar" :selecting="selecting" :day="day" :now="now" :items="daily"
+          @change="day = $event" @calendar="panel = 'calendar'" />
+        <view v-if="failed || pageFailed" class="empty" @click="reload"><text class="label">读取失败，点此重试</text></view>
+        <PeriodList v-else-if="period" @scope="periodScope = $event" :notes="scheduled" :period="period" :start="start" :now="now" :open-id="openId" prefix="home-" :viewport="height"
+          :selected-ids="selectedIds" @longpress="enterSelecting" @select="toggleSelected"
+          @loaded="periodCards = $event" @failure="failed = true"
+          @change="selectDate" @calendar="panel = 'calendar'" @reveal="reveal" @edit="edit" @toggle="toggle"
+          @schedule="startSchedule" @remove="remove" />
+        <view v-else-if="visible.length === 0" class="empty">
+          <image class="art" src="/static/empty.png" />
+          <text class="empty-title">{{ emptyTitle }}</text>
+          <text class="hint">{{ emptyHint }}</text>
+        </view>
+        <scroll-view v-else :key="listKey" :id="'cards-' + listKey" class="home-list" direction="vertical" :scroll-top="initialTop" @scroll="scroll" :show-scrollbar="false">
+          <view v-for="group in rendered" :key="group.id">
+            <text v-if="group.heading" class="pin-heading">{{ group.heading }}</text>
+            <view :style="{ height: group.before + 'px' }" />
+            <NoteCard v-for="note in group.rows" :key="note.id"
+              :card-id="'home-' + note.id" :note="note" :now="now" :open-id="openId"
+              :selecting="selecting" :selected="selected.has(note.id)"
+              @longpress="enterSelecting" @select="toggleSelected"
+              @reveal="reveal" @edit="edit" @toggle="toggle" @schedule="startSchedule" @remove="remove" />
+            <view :style="{ height: group.after + 'px' }" />
+          </view>
+          <view class="spacer" />
+        </scroll-view>
+        <view v-if="shownTab !== tab" class="transition-layer" @click.stop="closeActions" />
+      </view>
+      <view id="create-button" class="add" :class="{ 'add-hidden': selecting }" @click="!selecting && edit('')"><image class="plus" src="/static/plus.png" /></view>
+    </view>
+    <SelectionBar :ids="selectedIds" :pinned="allPinned" :moving="moving"
+      :folder-id="folders[shownTab - tabs.length]?.id" @move="moving = $event" @done="reload" />
+    <view v-if="transitionTarget === 'search'" class="transition-layer">
+      <SearchView :source="searchNotes" :failed="searchFailed" :now="now" :progress="progress" :ready="ready"
+        :origin="searchOrigin" :return-request="backRequest"
+        @leave="closePanel" @reload="reload" @change="syncNotes" />
+      <view v-if="!ready" class="transition-layer" @click.stop="closeActions" />
+    </view>
+    <view v-if="transitionTarget === 'notebooks' || editing" class="transition-layer">
+      <view v-if="!ready" class="transition-layer motion-scrim" :style="scrimStyle" />
+      <view class="transition-layer motion-paper" :style="panelStyle.outer">
+        <view class="transition-layer motion-paper" :style="panelStyle.inner">
+          <view class="transition-layer" :style="panelStyle.content">
+            <NotebookView v-if="transitionTarget === 'notebooks'" :counts="counts" :items="items" :failed="failed || foldersFailed"
+              @reorder="moveNotebook"
+              @leave="closePanel" @choose="openDefault" @add="creating = true" @reload="retryNotebook" />
+            <EditorTransition v-else :source="card" :note-id="card?.id ?? ''" :day="dateFor(category)" :category="category"
+              :folder-id="tab >= tabs.length ? folders[tab - tabs.length]?.id ?? '' : ''" :toolbar-cut="panelStyle.toolbarCut"
+              :ready="ready" :back-request="backRequest" @leave="closeEditor" />
+          </view>
+        </view>
+      </view>
+      <view v-if="panelStyle.plus" class="transition-layer create-symbol" :style="panelStyle.plus">
+        <image class="plus" src="/static/plus.png" />
+      </view>
+      <view v-if="!ready" class="transition-layer" @click.stop="closeActions" />
+    </view>
+    <ScheduleSheet v-if="panel === 'calendar'" :initial="calendarInitial"
+      :date-only="true" @close="panel = ''" @apply="changeDay" />
+    <ScheduleSheet v-if="target" :initial="initial" :date-only="false"
+      @close="target = null" @apply="applyChange" />
+    <FolderDialog v-if="creating" @close="creating = false" @confirm="addCreatedFolder" />
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, provide, ref, shallowRef, watch } from 'vue'
+import { onShow, onHide, onUnload, onBackPress, onResize } from '@dcloudio/uni-app'
+import ScheduleSheet from '../../components/ScheduleSheet.uvue'
+import FolderDialog from '../../components/FolderDialog.uvue'
+import EditorTransition from '../../components/EditorTransition.uvue'
+import SearchView from '../../components/SearchView.uvue'
+import { openCategory, tabCounts, useNotebooks } from '../../lib/folders'
+import { useNotebookDrag } from '../../lib/notebookDrag'
+import DailyOverview from '../../components/DailyOverview.uvue'
+import PeriodList from '../../components/PeriodList.uvue'
+import { useCalendar, useCardActions } from '../../lib/scheduling'
+import NotebookView from '../../components/NotebookView.uvue'
+import { usePageTransition } from '../../lib/pageTransition'
+import { useTabTransition } from '../../lib/tabTransition'
+import SelectionHeader from '../../components/SelectionHeader.uvue'
+import SelectionBar from '../../components/SelectionBar.uvue'
+import { useSelection } from '../../lib/selection'
+import NoteCard from '../../components/NoteCard.uvue'
+import { useCardWindow, type ListPositions } from '../../lib/cardWindow'
+import { readNoteIndex, readNotes } from '../../lib/storage'
+import { byNewest, pinGroups, onDay, sortNotes, tabs, tabTypes, type Note, type NoteIndex, type Schedule } from '../../lib/notes'
+
+const top = uni.getWindowInfo().statusBarHeight ?? 0
+const emptyTitles = ['还没有笔记', '这一天暂无待办', '这一周暂无待办', '这个月暂无待办', '还没有长期计划']
+const emptyHints = ['轻点右下角的 ＋，记下第一个想法', '轻点右下角的 ＋，安排这一天', '轻点右下角的 ＋，安排这一周', '轻点右下角的 ＋，安排这个月', '轻点右下角的 ＋，设定一个目标']
+const { folders, foldersFailed, items, reloadNotebooks, addFolder, moveNotebook } = useNotebooks()
+const drag = useNotebookDrag(true, () => items.value, moveNotebook)
+const { active, rows } = drag
+const { tab, shownTab, bodyStyle, switchTab, selectTab, finishSwitch } =
+  useTabTransition(index => items.value.findIndex(item => item.index === index))
+const category = computed(() => tabTypes[tab.value] ?? '')
+const notes = shallowRef<NoteIndex[]>([])
+const searchNotes = shallowRef<Note[]>([])
+const searchFailed = ref(false)
+const periodCards = shallowRef<Note[]>([])
+const failed = ref(false)
+const now = ref(Date.now())
+const panel = ref('')
+const creating = ref(false)
+const { day, week, month, period, start, dateFor, calendarInitial, selectDate } = useCalendar(now, () => tabTypes[shownTab.value] ?? '')
+const { openId, reveal, closeActions, toggle, remove, target, initial, startSchedule, applyChange } =
+  useCardActions(reload)
+const counts = computed(() => tabCounts(notes.value, day.value, week.value, month.value, folders.value))
+
+// 分类切回来时复用排序结果，日期或笔记变化时才重新计算。
+const newest = computed(() => notes.value.slice().sort(byNewest))
+const scheduled = computed(() => notes.value.filter(n => n.kind !== 'note'))
+const daily = computed(() => sortNotes(scheduled.value.filter(n => onDay(n, day.value)), true))
+const plans = computed(() => sortNotes(scheduled.value.filter(n => n.kind === 'plan'), true))
+const visible = computed(() => {
+  // 全部笔记按创建时间倒序，最新创建的排在最前面。
+  const current = shownTab.value
+  if (current === 0) return newest.value
+  if (current === 1) return daily.value
+  if (period.value) return []
+  if (tabTypes[current] === 'plan') return plans.value
+  const folder = folders.value[current - tabs.length]
+  if (!folder) return [] as Note[]
+  return newest.value.filter(n => n.folder_id === folder.id)
+})
+// 使用稳定分类名和文件夹 ID，拖动排序或改名后仍能回到原位置。
+const positions: ListPositions = new Map()
+provide('homeListPositions', positions)
+const listKey = computed(() => {
+  const type = tabTypes[shownTab.value]
+  if (type) return type + '-' + start.value
+  return 'folder-' + (folders.value[shownTab.value - tabs.length]?.id ?? '')
+})
+const grouped = computed(() => pinGroups(visible.value))
+const { groups: rendered, cards, failed: pageFailed, scroll, height, initialTop } = useCardWindow(
+  () => listKey.value, () => grouped.value, closeActions, positions
+)
+const periodScope = shallowRef<NoteIndex[]>([])
+const emptyTitle = computed(() => emptyTitles[shownTab.value] ?? '这个文件夹还没有笔记')
+const emptyHint = computed(() => emptyHints[shownTab.value] ?? '点右下角的 ＋，把第一张卡片放进来')
+
+watch(period, value => { if (!value) periodCards.value = [] })
+
+const { selectedIds, selected, selecting, allSelected, allPinned, moving, enterSelecting,
+  toggleSelected, clearSelection, toggleAll, dismissSelection } = useSelection(
+  () => period.value ? periodScope.value : visible.value, closeActions
+)
+watch(start, clearSelection)
+
+function chooseTab(index: number) {
+  if (!drag.allowClick() || index === tab.value) return
+  // 切换分类时清除旧列表的选择，避免跨分类批量操作。
+  if (selecting.value) clearSelection()
+  switchTab(index)
+}
+
+// 恢复排序或在管理页换序后，让当前分类保持可见。直接拖动导航时保留松手位置。
+watch(items, () => {
+  if (active.value >= 0) return
+  requestAnimationFrame(() => {
+    const item = items.value.find(entry => entry.index === tab.value)
+    const view = uni.getElementById(drag.listId)
+    if (!item || !view) return
+    const rect = uni.getElementById(drag.listId + '-' + item.key)?.getBoundingClientRect()
+    if (!rect) return
+    const box = view.getBoundingClientRect()
+    if (rect.left < box.left) view.scrollLeft += rect.left - box.left
+    else if (rect.right > box.right) view.scrollLeft += rect.right - box.right
+  })
+})
+
+// 搜索内编辑的内容直接同步至首页。
+function syncNotes(items: Note[]) {
+  searchNotes.value = items
+  notes.value = items.map(({ title, content, ...index }) => index)
+}
+// 默认分类与自建文件夹一样打开独立列表页，沿用首页当前日期。
+function openDefault(index: number) {
+  openCategory(index, day.value, week.value, month.value)
+}
+function retryNotebook() {
+  if (failed.value) reload()
+  reloadNotebooks()
+}
+function openNotebook() {
+  closeActions()
+  startTransition('notebooks')
+}
+function addCreatedFolder(name: string) {
+  if (addFolder(name)) creating.value = false
+}
+function changeDay(value: Schedule) {
+  if (value.todo_date) selectDate(value.todo_date)
+  panel.value = ''
+}
+const { transitionTarget, progress, searchOrigin, card, panelStyle, scrimStyle, startTransition, closePanel,
+  resetTransition, editing, ready, backRequest, openEditor, closeEditor, dismissTransition, resizeCreate } =
+  usePageTransition('home-', notes, () => period.value ? periodCards.value : cards.value)
+
+// 全文搜索需要所有正文，仅在打开搜索时读取。
+function loadSearch() {
+  try {
+    searchNotes.value = readNotes()
+    searchFailed.value = false
+  } catch { searchFailed.value = true }
+}
+watch(transitionTarget, value => {
+  if (value !== 'search') searchNotes.value = []
+})
+// 展开动画结束后再加载全文，避免阻塞首帧。
+watch(ready, value => {
+  if (value && transitionTarget.value === 'search') loadSearch()
+})
+function openSearch() {
+  closeActions()
+  startTransition('search')
+}
+function edit(id: string) {
+  if (failed.value) return reload()
+  closeActions()
+  openEditor(id)
+}
+function reload() {
+  clearSelection()
+  closeActions()
+  now.value = Date.now()
+  try {
+    if (transitionTarget.value === 'search') {
+      syncNotes(readNotes())
+      searchFailed.value = false
+    } else notes.value = readNoteIndex()
+    failed.value = false
+  } catch {
+    failed.value = true
+    if (transitionTarget.value === 'search') searchFailed.value = true
+  }
+}
+function dismiss(): boolean {
+  if (dismissSelection()) return true
+  if (creating.value) {
+    creating.value = false
+    return true
+  }
+  if (dismissTransition()) return true
+  if (target.value) target.value = null
+  else if (panel.value) panel.value = ''
+  else if (openId.value) closeActions()
+  else return false
+  return true
+}
+
+let timer = 0
+let firstShow = true
+function stop() {
+  drag.reset()
+  finishSwitch()
+  clearInterval(timer)
+}
+// 改名后保持选中，当前文件夹被删除时回到排序后的首项。
+function keepSelectedFolder(folderId: string) {
+  const index = folderId ? folders.value.findIndex(folder => folder.id === folderId) : -1
+  const target = index >= 0 ? tabs.length + index : items.value[0].index
+  if (target !== tab.value || target !== shownTab.value) selectTab(target)
+}
+onShow(() => {
+  stop()
+  const activeFolderId = tab.value >= tabs.length ? folders.value[tab.value - tabs.length]?.id ?? '' : ''
+  reload()
+  reloadNotebooks()
+  // 启动时等本地排序读完再选首项，返回首页时保留用户当前的选择。
+  if (firstShow) {
+    selectTab(items.value[0].index)
+    firstShow = false
+  } else if (tab.value >= tabs.length) {
+    keepSelectedFolder(activeFolderId)
+  }
+  timer = setInterval(() => { now.value = Date.now() }, 10000)
+})
+onBackPress(() => dismiss())
+onResize(event => {
+  height.value = event.size.windowHeight
+  resizeCreate(height.value)
+})
+onHide(stop)
+onUnload(() => {
+  stop()
+  resetTransition()
+})
+</script>
+
+<style>
+@import "../../lib/panel.css";
+.screen { background-color: #f3f4f6; }
+.frame { position: relative; padding: 0 18px; }
+.header { margin: 16px 3px 22px; }
+.count { font-size: 14px; color: #626873; margin-left: 5px; flex-shrink: 0; }
+.search { width: 33.3333%; height: 44px; background-color: #ffffff; border-radius: 22px; }
+.search-icon { width: 18px; height: 18px; margin-left: 14px; }
+.search-hint { margin-left: 8px; font-size: 15px; color: #797f88; }
+.tabs { height: 45px; margin-bottom: 18px; }
+.book, .tab { height: 45px; align-items: center; justify-content: center; border-radius: 13px; background-color: #ffffff; }
+.book { width: 46px; }
+.tab { flex-grow: 1; flex-shrink: 0; position: relative; padding: 0 12px; transition-property: background-color; transition-duration: 120ms; }
+.lifted { z-index: 2; background-color: #ffe8ab; }
+.spaced { margin-left: 8px; }
+.tab-fill { border-radius: 13px; background-color: #e1e3e6; opacity: 0; transform: scale(0.9); transition-property: opacity, transform; transition-duration: 200ms; transition-timing-function: ease-out; }
+.current { opacity: 1; transform: scale(1); }
+.tab-text { font-size: 15px; color: #292b31; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; }
+.bold { font-weight: bold; }
+.tab-body { flex: 1; position: relative; margin: -4px -8px 0; }
+.date-bar { margin: 4px 8px 10px; }
+.home-list { flex: 1; }
+.empty { flex: 1; align-items: center; justify-content: center; padding-bottom: 100px; }
+.art { width: 178px; height: 150px; }
+.empty-title { margin-top: 16px; color: #343841; font-size: 19px; font-weight: bold; }
+.hint { margin-top: 9px; color: #838995; font-size: 14px; }
+.add { position: absolute; bottom: 36px; right: 24px; width: 64px; height: 64px; border-radius: 32px; background-color: #ffb400; box-shadow: 0 6px 16px rgba(237,164,2,0.3); align-items: center; justify-content: center; opacity: 1; transform: scale(1); transition-property: opacity, transform; transition-duration: 150ms; transition-timing-function: ease-out; }
+.add-hidden { opacity: 0; transform: scale(0.78); pointer-events: none; }
+.plus { width: 36px; height: 36px; }
+.create-symbol { align-items: center; justify-content: center; }
+.spacer { height: 120px; }
+</style>

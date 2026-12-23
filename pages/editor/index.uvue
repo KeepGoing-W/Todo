@@ -1,0 +1,39 @@
+<template>
+  <EditorTransition v-if="loaded" :source="null" :note-id="id" :day="day" :category="category" folder-id=""
+    :ready="ready" :back-request="backRequest" @leave="leave" />
+</template>
+
+<script setup lang="ts">
+import { ref } from 'vue'
+import { onLoad, onReady, onBackPress, onHide } from '@dcloudio/uni-app'
+import EditorTransition from '../../components/EditorTransition.uvue'
+import { dayKey, tabTypes } from '../../lib/notes'
+
+const id = ref('')
+const day = ref('')
+const category = ref('')
+const loaded = ref(false)
+const ready = ref(false)
+const backRequest = ref(0)
+
+// 保留直接通过路由打开编辑器的入口。
+onLoad(options => {
+  id.value = options?.id ?? ''
+  category.value = tabTypes[Number(options?.tab ?? 0)] ?? ''
+  if (['todo', 'week', 'month'].includes(category.value)) day.value = options?.day || dayKey()
+  loaded.value = true
+})
+onReady(() => { ready.value = true })
+onHide(() => uni.$emit('todo:flush'))
+onBackPress(event => {
+  if (event.from === 'navigateBack') return false
+  backRequest.value++
+  return true
+})
+
+// 独立页面沿用页面栈返回。
+function leave() {
+  if (getCurrentPages().length > 1) uni.navigateBack({ animationType: 'none' })
+  else uni.reLaunch({ url: '/pages/home/index' })
+}
+</script>

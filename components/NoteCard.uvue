@@ -1,0 +1,301 @@
+<template>
+  <view class="slot">
+    <view class="actions" :style="{ width: width + 'px', transform: 'translateX(' + (width + pos) + 'px)' }">
+      <view v-if="note.kind !== 'note'" class="action finish" @click.stop="act('toggle')">
+        <text class="action-label">{{ done ? '撤销' : '完成' }}</text>
+      </view>
+      <view class="action schedule" @click.stop="act('schedule')"><text class="action-label">待办</text></view>
+      <view class="action remove" @click.stop="act('remove')"><text class="action-label">删除</text></view>
+    </view>
+    <view :id="cardId" class="card" :class="{ chosen: selected }" :style="{ transform: 'translateX(' + pos + 'px)' }"
+      @touchstart="touchStart" @touchmove="touchMove" @touchend="end" @touchcancel="cancel"
+      @click.stop="tap">
+      <view v-if="note.priority > 0" class="bar" :style="{ backgroundColor: colors[note.priority] }"
+        :aria-label="priorities[note.priority] + '优先级'" />
+      <view class="copy" :class="{ 'copy-selecting': selecting }">
+        <text class="line name" :max-lines="1" :class="{ completed: done }">{{ info.title }}</text>
+        <view class="detail">
+          <text v-if="late" class="late">已逾期</text>
+          <text class="line summary" :max-lines="1" :class="{ completed: done }">{{ info.detail }}</text>
+        </view>
+      </view>
+      <view v-if="done" class="done-icon" :class="{ 'done-selecting': selecting }" aria-label="已完成">
+        <image class="done-tick" src="/static/check.png" />
+      </view>
+      <view class="select-box" :class="{ 'select-visible': selecting, checked: selected }">
+        <image class="select-tick" :class="{ 'tick-visible': selected }" src="/static/check.png" />
+      </view>
+      <view class="press-shadow" :style="{ opacity: pressed ? 1 : 0 }" />
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { colors, priorities, overdue, preview, type Note } from '../lib/notes'
+
+const props = defineProps<{ note: Note; now: number; openId: string; cardId?: string; selecting?: boolean; selected?: boolean }>()
+const emit = defineEmits<{
+  reveal: [id: string]
+  edit: [id: string]
+  toggle: [note: Note]
+  schedule: [note: Note]
+  remove: [note: Note]
+  longpress: [note: Note]
+  select: [note: Note]
+}>()
+const info = computed(() => preview(props.note, props.now))
+const done = computed(() => props.note.completed_at != null)
+const late = computed(() => overdue(props.note, props.now))
+const opened = computed(() => props.openId === props.note.id)
+const width = computed(() => props.note.kind === 'note' ? 136 : 204)
+const offset = ref(opened.value ? -width.value : 0)
+const pos = computed(() => Math.round(offset.value))
+const dragging = ref(false)
+const pressed = ref(false)
+let pressTimer = 0
+let holdTimer = 0
+let animFrame = 0
+let animFrom = 0
+let animTo = 0
+let animStart = 0
+const animDuration = 220
+let startX = 0
+let startY = 0
+let startOffset = 0
+let lastX = 0
+let lastTime = 0
+let velocityX = 0
+let tracking = false
+let suppressTapUntil = 0
+let suppressClick = false
+
+// 短按保留片刻阴影，滑动或取消时立即释放。
+function clearHold() {
+  if (!holdTimer) return
+  clearTimeout(holdTimer)
+  holdTimer = 0
+}
+
+function clearPress() {
+  clearTimeout(pressTimer)
+  pressTimer = 0
+  clearHold()
+  pressed.value = false
+}
+
+function releasePress() {
+  clearTimeout(pressTimer)
+  pressTimer = setTimeout(clearPress, 80)
+}
+
+function armHold() {
+  clearHold()
+  holdTimer = setTimeout(() => {
+    holdTimer = 0
+    if (!tracking || dragging.value || props.selecting) return
+    tracking = false
+    pressed.value = false
+    suppressClick = true
+    emit('longpress', props.note)
+  }, 420)
+}
+
+function stopAnim() {
+  if (animFrame !== 0) {
+    cancelAnimationFrame(animFrame)
+    animFrame = 0
+  }
+}
+
+// 统一用逐帧 easeOutCubic 驱动位移，避开 Vapor 动态切换 transition-duration 导致的卡住问题。
+function animateTo(target: number) {
+  stopAnim()
+  const from = offset.value
+  if (Math.abs(target - from) < 0.5) {
+    offset.value = target
+    return
+  }
+  animFrom = from
+  animTo = target
+  animStart = Date.now()
+  const step = () => {
+    const progress = Math.min(1, (Date.now() - animStart) / animDuration)
+    const eased = 1 - Math.pow(1 - progress, 3)
+    offset.value = animFrom + (animTo - animFrom) * eased
+    if (progress < 1) {
+      animFrame = requestAnimationFrame(step)
+    } else {
+      offset.value = animTo
+      animFrame = 0
+    }
+  }
+  animFrame = requestAnimationFrame(step)
+}
+
+watch(() => props.openId, id => {
+  if (id !== '' && id !== props.note.id) {
+    clearPress()
+    dragging.value = false
+    tracking = false
+  }
+  if (!dragging.value) animateTo(id === props.note.id ? -width.value : 0)
+})
+watch(width, value => {
+  if (!dragging.value && opened.value) animateTo(-value)
+})
+watch(() => props.selecting, value => {
+  if (!value || (!tracking && !dragging.value)) return
+  clearPress()
+  dragging.value = false
+  tracking = false
+  animateTo(0)
+})
+onBeforeUnmount(() => {
+  stopAnim()
+  clearPress()
+})
+
+// 滑动只展开抽屉菜单，松手不会直接执行任何操作。
+function start(x: number, y: number) {
+  stopAnim()
+  clearPress()
+  suppressClick = false
+  pressed.value = !props.openId
+  startX = x
+  startY = y
+  startOffset = offset.value
+  lastX = x
+  lastTime = Date.now()
+  velocityX = 0
+  tracking = true
+  if (!props.selecting) armHold()
+}
+function move(x: number, y: number) {
+  if (!tracking) return
+  const dx = x - startX
+  const dy = y - startY
+  if (!dragging.value) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return
+    clearPress()
+    if (props.selecting || Math.abs(dx) <= Math.abs(dy) * 1.2) {
+      tracking = false
+      return
+    }
+    dragging.value = true
+    startX = x
+    lastX = x
+    lastTime = Date.now()
+    if (!opened.value) emit('reveal', '')
+    return
+  }
+  const now = Date.now()
+  const dt = now - lastTime
+  if (dt > 0) {
+    velocityX = (x - lastX) / dt
+    lastX = x
+    lastTime = now
+  }
+  offset.value = Math.max(-width.value, Math.min(0, startOffset + (x - startX)))
+}
+function end() {
+  clearHold()
+  if (pressed.value) releasePress()
+  if (props.selecting) {
+    tracking = false
+    return
+  }
+  if (dragging.value) {
+    const fastSwipe = Math.abs(velocityX) > 0.25 && Date.now() - lastTime < 80
+    const threshold = width.value * 0.3
+    const reveal = fastSwipe
+      ? velocityX < 0
+      : (startOffset === 0 ? offset.value <= -threshold : offset.value < startOffset + threshold)
+    suppressTapUntil = Date.now() + 250
+    dragging.value = false
+    tracking = false
+    emit('reveal', reveal ? props.note.id : '')
+    animateTo(reveal ? -width.value : 0)
+    return
+  }
+  tracking = false
+}
+function cancel() {
+  clearPress()
+  if (dragging.value) {
+    suppressTapUntil = Date.now() + 250
+    dragging.value = false
+    animateTo(opened.value ? -width.value : 0)
+  }
+  tracking = false
+}
+function touchStart(event: any) {
+  if (event.touches.length !== 1) return cancel()
+  const p = event.touches[0]
+  start(p.clientX, p.clientY)
+}
+function touchMove(event: any) {
+  if (event.touches.length !== 1) return cancel()
+  const p = event.touches[0]
+  move(p.clientX, p.clientY)
+}
+
+function tap() {
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
+  if (Date.now() < suppressTapUntil) return
+  if (props.selecting) {
+    emit('select', props.note)
+    return
+  }
+  if (props.openId) emit('reveal', '')
+  else {
+    // 鼠标点击没有触摸事件，也显示同样的反馈。
+    if (!pressed.value) {
+      pressed.value = true
+      releasePress()
+    }
+    emit('edit', props.note.id)
+  }
+}
+function act(action: string) {
+  if (!opened.value || dragging.value) return
+  emit('reveal', '')
+  if (action === 'toggle') emit('toggle', props.note)
+  else if (action === 'schedule') emit('schedule', props.note)
+  else emit('remove', props.note)
+}
+</script>
+
+<style>
+.slot { position: relative; margin: 4px 8px 6px; border-radius: 16px; overflow: hidden; background-color: #ffffff; box-shadow: 0 2px 7px rgba(34,41,57,0.08); }
+.actions { position: absolute; right: 0; top: 0; bottom: 0; flex-direction: row; }
+.action { width: 68px; height: 82px; align-items: center; justify-content: center; }
+.finish { background-color: #22a65b; }
+.schedule { background-color: #f59e0b; }
+.remove { background-color: #ef4444; }
+.action-label { font-size: 15px; font-weight: bold; color: #ffffff; }
+.card { position: relative; flex-direction: row; align-items: center; height: 82px; padding: 0 18px; overflow: hidden; background-color: #ffffff; transition-property: background-color; transition-duration: 150ms; transition-timing-function: ease-out; }
+.chosen { background-color: #fff9ec; }
+.press-shadow { position: absolute; left: 0; right: 0; top: 0; bottom: 0; pointer-events: none; background-color: rgba(20,25,36,0.11); transition-property: opacity; transition-duration: 65ms; transition-timing-function: ease-out; }
+.bar { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; }
+.select-box { position: absolute; right: 18px; top: 30px; width: 22px; height: 22px; border: 2px solid #c7cbd3; border-radius: 6px; align-items: center; justify-content: center; box-sizing: border-box; pointer-events: none; opacity: 0; transform: translateX(14px) scale(0.8); transition-property: opacity, transform; transition-duration: 170ms; transition-timing-function: ease-out; }
+.select-visible { opacity: 1; transform: translateX(0px) scale(1); }
+.select-box.checked { border-color: #ffb400; background-color: #ffb400; }
+.select-tick { width: 16px; height: 16px; opacity: 0; transition-property: opacity; transition-duration: 120ms; }
+.tick-visible { opacity: 1; }
+.copy { flex: 1; min-width: 0; }
+/* 文字只在模式切换时让出一次空间，动画期间不逐帧重新排版。 */
+.copy-selecting { margin-right: 35px; }
+.line { text-overflow: ellipsis; overflow: hidden; }
+.name { font-size: 18px; font-weight: 500; line-height: 25px; color: #22242b; }
+.detail { flex-direction: row; align-items: center; margin-top: 4px; }
+.summary { font-size: 14px; line-height: 20px; color: #80858f; flex: 1; }
+.completed { color: #a4a9b1; }
+.done-icon { width: 20px; height: 20px; margin-left: 12px; border-radius: 6px; background-color: #55aa8b; align-items: center; justify-content: center; transform: translateX(0px); transition-property: transform; transition-duration: 170ms; transition-timing-function: ease-out; }
+.done-selecting { transform: translateX(-35px); }
+.done-tick { width: 16px; height: 16px; }
+.late { font-size: 13px; color: #e2524b; margin-right: 7px; }
+</style>

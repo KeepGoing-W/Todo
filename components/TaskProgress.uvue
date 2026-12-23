@@ -1,0 +1,22 @@
+<template>
+  <view class="progress">
+    <text class="caption">{{ label }}</text>
+    <view class="track"><view class="fill" :style="{ width: percent + '%' }" /></view>
+    <text class="fraction">{{ done }} / {{ total }}</text>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+
+const props = defineProps<{ label: string; done: number; total: number }>()
+const percent = computed(() => props.total ? Math.round(props.done * 100 / props.total) : 0)
+</script>
+
+<style>
+.progress { flex-direction: row; align-items: center; padding: 0 16px 14px; }
+.caption { font-size: 13px; color: #626873; }
+.track { flex: 1; margin: 0 12px; height: 6px; border-radius: 3px; background-color: #eff0f3; overflow: hidden; }
+.fill { height: 6px; border-radius: 3px; background-color: #ffb400; }
+.fraction { font-size: 13px; font-weight: bold; color: #32363e; }
+</style>

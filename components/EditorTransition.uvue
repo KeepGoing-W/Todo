@@ -1,0 +1,340 @@
+<template>
+  <view class="editor-screen" :style="{ paddingTop: top + 'px' }">
+    <view class="frame" @click="dismissKeyboard">
+      <view class="row between nav">
+        <view class="touch back" @click.stop="back"><image class="nav-icon" src="/static/arrow.png" /></view>
+        <view class="touch more" @click.stop="open('more')"><image class="nav-icon" src="/static/more.png" /></view>
+      </view>
+      <view v-if="loadFailed" class="error" @click="load"><text class="danger">读取失败，点此重试</text></view>
+      <view v-else class="paper">
+        <view class="row meta">
+          <text class="info">{{ modified }}</text>
+          <text class="info divider">|</text>
+          <text class="info">{{ length }} 字</text>
+          <text v-if="saved && !dirty && !saveFailed" class="info saved">已保存</text>
+        </view>
+        <view v-if="note.kind !== 'note' || note.priority > 0 || folders.length > 0" class="row tags">
+          <text v-if="note.kind !== 'note'" class="tag" @click.stop="open('schedule')">{{ scheduleText(note) }}</text>
+          <text v-if="note.priority > 0" class="tag" :style="{ color: colors[note.priority] }" @click.stop="open('priority')">{{ priorities[note.priority] }}优先级</text>
+          <text v-if="folders.length > 0" class="tag" @click.stop="open('folder')">{{ folderName || '选择文件夹' }}</text>
+        </view>
+        <view v-if="saveFailed" class="error" @click="flush"><text class="danger">保存失败，点此重试</text></view>
+        <view v-if="saved && blank" class="error" @click="askDelete"><text class="danger">已保留原笔记，点此确认删除</text></view>
+        <input class="title" :value="note.title" :maxlength="-1" :hold-keyboard="true" placeholder="标题" placeholder-style="color:#b7bbc3" confirm-type="next" @click.stop="noop" @input="inputTitle" @confirm="focusBody" />
+        <textarea id="note-body" class="body" :focus="focus" :value="note.content" :cursor="caret" :maxlength="-1" :hold-keyboard="true" :show-confirm-bar="false" :adjust-position="false" placeholder="开始记录…" placeholder-style="color:#b7bbc3" @click.stop="noop" @input="inputBody" @blur="rememberCursor" @focus="focus = true" @keyboardheightchange="keyboard" />
+      </view>
+      <view v-if="!loadFailed" class="toolbar-wrap" :style="toolbarStyle">
+        <view class="row toolbar">
+          <view v-for="tool in tools" :key="tool.kind" class="tool" @click.stop="useTool(tool.kind)">
+            <view v-if="tool.kind === 'check'" class="icon check-icon"><view class="check-tick" /></view>
+            <image v-else class="icon" :src="tool.icon" />
+            <text class="tool-text" :style="{color: tool.kind === 'priority' && note.priority ? colors[note.priority] : '#383c44'}">{{ tool.label }}</text>
+          </view>
+        </view>
+      </view>
+    </view>
+    <ScheduleSheet v-if="panel === 'schedule'" :initial="initial" :date-only="false" @apply="applySchedule" @close="close" />
+    <view v-if="panel === 'priority' || panel === 'more' || panel === 'folder'" class="shade" @click="close">
+      <view class="sheet" @click.stop="noop">
+        <view v-if="panel !== 'more'" class="row between sheet-head">
+          <text class="heading">{{ panel === 'priority' ? '优先级' : '文件夹' }}</text>
+          <view class="touch" @click="close"><image class="icon" src="/static/close.png" /></view>
+        </view>
+        <view v-if="panel === 'priority'">
+          <view v-for="i in [3,2,1,0]" :key="i" class="option" :class="{active: note.priority === i}" @click="setPriority(i)">
+            <view class="dot" :style="{backgroundColor: colors[i]}" />
+            <text class="label grow">{{ priorities[i] }}</text>
+            <image v-if="note.priority === i" class="icon" src="/static/select.png" />
+          </view>
+        </view>
+        <view v-else-if="panel === 'folder'">
+          <scroll-view direction="vertical" :show-scrollbar="false" :style="{ height: folderListHeight + 'px' }">
+            <view class="option" :class="{ active: note.folder_id == null }" @click="setFolder(null)">
+              <text class="label grow">不放入文件夹</text>
+              <image v-if="note.folder_id == null" class="icon" src="/static/select.png" />
+            </view>
+            <view v-for="folder in folders" :key="folder.id" class="option" :class="{ active: note.folder_id === folder.id }" @click="setFolder(folder.id)">
+              <text class="label grow">{{ folder.name }}</text>
+              <image v-if="note.folder_id === folder.id" class="icon" src="/static/select.png" />
+            </view>
+          </scroll-view>
+        </view>
+        <view v-else-if="panel === 'more'" class="option delete-option" @click="askDelete"><text class="danger">删除</text></view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, nextTick, onMounted, onBeforeUnmount, watch } from 'vue'
+import { newNote, withSchedule, colors, priorities, scheduleText, dayKey, timeText, type Note, type Schedule } from '../lib/notes'
+import { readNotes, saveNote, confirmDelete } from '../lib/storage'
+import { continueLine, markLine, withoutChecks, type ListKind } from '../lib/lists'
+import { useNotebooks } from '../lib/folders'
+import { attachChecklist, focusedCursor } from '@/uni_modules/todo-editor'
+import ScheduleSheet from './ScheduleSheet.uvue'
+
+const props = defineProps<{
+  source: Note | null
+  noteId: string
+  day: string
+  category?: string
+  folderId: string
+  ready: boolean
+  toolbarCut?: number
+  backRequest: number
+}>()
+const emit = defineEmits<{ leave: [item: Note | null, deleted: boolean] }>()
+const top = uni.getWindowInfo().statusBarHeight ?? 0
+type Tool = ListKind | 'schedule' | 'priority'
+const tools: {kind: Tool; label: string; icon: string}[] = [
+  { kind: 'number', label: '编号', icon: '/static/number.png' },
+  { kind: 'bullet', label: '项目符号', icon: '/static/bullet.png' },
+  { kind: 'check', label: '清单', icon: '' },
+  { kind: 'schedule', label: '待办', icon: '/static/date.png' },
+  { kind: 'priority', label: '优先级', icon: '/static/flag.png' }
+]
+const note = ref(newNote(''))
+const { items, reloadNotebooks } = useNotebooks()
+reloadNotebooks()
+// 按笔记管理页的顺序提取自建文件夹，跳过默认分类。
+const folders = computed(() => items.value.flatMap(item => item.folder ? [item.folder] : []))
+const folderName = computed(() => {
+  const folder = folders.value.find(item => item.id === note.value.folder_id)
+  return folder ? folder.name : ''
+})
+const folderListHeight = computed(() => Math.min(folders.value.length + 1, 6) * 57)
+const panel = ref('')
+const initial = ref<Schedule>({kind: 'note', deadline: null, todo_date: null})
+const focus = ref(false)
+const keyboardGap = ref(0)
+// 工具栏跟随可见底边淡入淡出，避免展开途中只露出半截按钮。
+const toolbarStyle = computed(() => {
+  const cut = props.toolbarCut ?? 0
+  return {
+    marginBottom: keyboardGap.value + 'px',
+    transform: cut > 0 ? 'translateY(' + -cut + 'px)' : 'none',
+    opacity: 1 - cut / 120
+  }
+})
+const caret = ref(-1)
+const saved = ref(false)
+const dirty = ref(false)
+const loadFailed = ref(false)
+const saveFailed = ref(false)
+const bodyText = computed(() => withoutChecks(note.value.content))
+const blank = computed(() => !note.value.title.trim() && !bodyText.value.trim())
+const length = computed(() => Array.from((note.value.title + bodyText.value).replace(/\s/g, '')).length)
+const modified = computed(() => dayKey(note.value.updated_at).replace(/-/g, '/') + ' ' + timeText(note.value.updated_at))
+let timer = 0
+let position = 0
+const id = props.noteId
+let removed = false
+let exiting = false
+let askPlan = !id && props.category === 'plan'
+
+function noop() {}
+function load() {
+  try {
+    const item = readNotes().find(n => n.id === id)
+    if (!item) throw new Error('笔记不存在')
+    note.value = item
+    saved.value = true
+    loadFailed.value = false
+    position = item.content.length
+  } catch { loadFailed.value = true }
+}
+
+// 空白草稿不落库，清空旧笔记也不覆盖最后一次成功保存的内容。
+function flush(): boolean {
+  clearTimeout(timer)
+  if (removed || !dirty.value || loadFailed.value) return true
+  if (blank.value) {
+    saveFailed.value = false
+    return true
+  }
+  try {
+    note.value.updated_at = Date.now()
+    saveNote(note.value)
+    saved.value = true
+    dirty.value = false
+    saveFailed.value = false
+    return true
+  } catch {
+    saveFailed.value = true
+    return false
+  }
+}
+
+function changed() {
+  dirty.value = true
+  clearTimeout(timer)
+  timer = setTimeout(flush, 500)
+}
+function inputTitle(event: any) {
+  note.value.title = event.detail.value
+  changed()
+}
+function focusBody() {
+  focus.value = true
+}
+function rememberCursor(event: any) {
+  focus.value = false
+  if (event.detail.cursor >= 0) position = event.detail.cursor
+}
+function keyboard(event: any) {
+  if (exiting) return
+  keyboardGap.value = Math.max(0, event.detail.height - (originalHeight - uni.getWindowInfo().windowHeight))
+}
+const originalHeight = uni.getWindowInfo().windowHeight
+
+// DOM 更新后再还原光标，支持在正文中间插入新的列表项。
+function replaceLine(change: { text: string; cursor: number }) {
+  note.value.content = change.text
+  position = change.cursor
+  caret.value = -1
+  nextTick(() => {
+    caret.value = position
+  })
+  changed()
+}
+function inputBody(event: any) {
+  updateBody(event.detail.value, event.detail.cursor)
+}
+function updateBody(value: string, cursor: number) {
+  if (value === note.value.content) return
+  position = cursor ?? value.length
+  const result = continueLine(note.value.content, value, position)
+  note.value.content = value
+  if (result) replaceLine(result)
+  else changed()
+}
+
+function useTool(kind: Tool) {
+  if (kind === 'schedule' || kind === 'priority') return open(kind)
+  const cursor = focus.value ? focusedCursor() : -1
+  replaceLine(markLine(note.value.content, cursor >= 0 ? cursor : position, kind))
+  if (!focus.value) focusBody()
+}
+
+// 输入框保持焦点，点击空白处、打开面板或退出编辑时再主动收起键盘。
+function dismissKeyboard() {
+  focus.value = false
+  uni.hideKeyboard()
+}
+function open(name: string) {
+  dismissKeyboard()
+  initial.value = { kind: note.value.kind, todo_date: note.value.todo_date, deadline: note.value.deadline }
+  panel.value = name
+}
+function close() {
+  panel.value = ''
+  if (askPlan) {
+    askPlan = false
+    focusBody()
+  }
+}
+function applySchedule(schedule: Schedule) {
+  Object.assign(note.value, withSchedule(note.value, schedule))
+  changed()
+  close()
+}
+function setPriority(value: number) {
+  note.value.priority = value
+  changed()
+  close()
+}
+function setFolder(folderId: string | null) {
+  note.value.folder_id = folderId
+  changed()
+  close()
+}
+// 已经保存的内容才同步给来源列表，未保存的空草稿不加入列表。
+function leave() {
+  if (exiting) return
+  exiting = true
+  dismissKeyboard()
+  emit('leave', saved.value ? { ...note.value } : null, removed)
+}
+function askDelete() {
+  close()
+  confirmDelete(saved.value ? note.value.id : null, () => {
+    removed = true
+    clearTimeout(timer)
+    leave()
+  })
+}
+function back(): boolean {
+  if (panel.value) close()
+  else if (saved.value && blank.value) askDelete()
+  else if (flush()) leave()
+  return true
+}
+function background() { flush() }
+
+// 从列表进入时复制单条笔记，避免重新读库以及输入时触发底层列表重排。
+if (props.source) {
+  note.value = { ...props.source }
+  saved.value = true
+  position = note.value.content.length
+} else if (id) load()
+else {
+  note.value = newNote(props.day, props.category)
+  if (props.folderId) note.value.folder_id = props.folderId
+}
+
+// 打开旧笔记时尽早绘制清单，原生输入框尚未就绪时在动画结束或聚焦后重试。
+let attached = false
+function bindChecklist() {
+  if (!attached && !loadFailed.value && !exiting) attached = attachChecklist('note-body')
+}
+
+// 动画结束后才唤起键盘或待办面板。
+function activate() {
+  bindChecklist()
+  if (askPlan) {
+    initial.value = { kind: 'plan', deadline: null, todo_date: null }
+    panel.value = 'schedule'
+  } else if (!id) focusBody()
+}
+onMounted(() => {
+  uni.$on('todo:flush', background)
+  if (props.ready) activate()
+  else nextTick(bindChecklist)
+})
+watch(() => props.ready, ready => { if (ready && !exiting) activate() })
+watch(loadFailed, failed => { if (!failed) nextTick(bindChecklist) })
+watch(focus, active => { if (active && !attached) nextTick(bindChecklist) })
+watch(() => props.backRequest, () => { if (!exiting) back() })
+onBeforeUnmount(() => {
+  flush()
+  uni.$off('todo:flush', background)
+})
+</script>
+
+<style>
+@import "../lib/panel.css";
+@import "../lib/sheet.css";
+.editor-screen { flex: 1; align-items: center; background-color: #ffffff; }
+.nav { margin: 10px 10px 2px; }
+.nav-icon { width: 26px; height: 26px; }
+.paper { flex: 1; padding: 0 25px; }
+.meta { margin: 7px 0 12px; }
+.info { font-size: 13px; color: #8c919a; }
+.divider { margin: 0 10px; color: #d2d5da; }
+.saved { margin-left: 14px; }
+.tags { margin-bottom: 6px; flex-wrap: wrap; }
+.tag { font-size: 13px; padding: 7px 9px; border-radius: 9px; background-color: #f4f5f7; color: #626976; margin: 0 6px 4px 0; }
+.error { padding: 14px; background-color: #fff3ed; border-radius: 12px; }
+.danger { color: #d6453e; font-size: 16px; }
+.title { font-size: 26px; font-weight: bold; height: 52px; color: #17191e; margin-top: 5px; }
+.body { width: 100%; flex: 1; font-size: 18px; line-height: 31px; color: #23252c; }
+.toolbar-wrap { align-items: center; padding: 14px 0 24px; }
+.toolbar { width: 94%; max-width: 350px; background-color: #ffffff; border: 1px solid #eff0f2; border-radius: 32px; box-shadow: 0 5px 24px rgba(34,41,57,0.15); padding: 0 6px; }
+.check-icon { border: 2px solid #23252c; border-radius: 11px; align-items: center; justify-content: center; box-sizing: border-box; }
+.check-tick { width: 11px; height: 6px; margin-top: -3px; border-left: 2px solid #23252c; border-bottom: 2px solid #23252c; transform: rotate(-45deg); }
+.tool { flex: 1; height: 60px; align-items: center; justify-content: center; }
+.tool-text { font-size: 11px; margin-top: 4px; }
+.delete-option { justify-content: center; }
+.dot { width: 11px; height: 11px; border-radius: 6px; margin-right: 14px; }
+</style>

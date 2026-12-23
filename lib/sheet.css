@@ -1,0 +1,9 @@
+.shade { position: fixed; left: 0; right: 0; top: 0; bottom: 0; background-color: rgba(20,25,36,0.33); justify-content: flex-end; align-items: center; z-index: 20; }
+.sheet { width: 100%; max-width: 580px; padding: 10px 20px 24px; border-top-left-radius: 26px; border-top-right-radius: 26px; background-color: #ffffff; }
+.heading { font-size: 18px; font-weight: bold; color: #202329; }
+.cancel { font-size: 16px; color: #797e87; padding: 12px 0; }
+.accept { font-size: 16px; color: #b77600; font-weight: bold; padding: 12px 0; }
+.muted { font-size: 14px; color: #828894; }
+.option { height: 57px; flex-direction: row; align-items: center; padding: 0 12px; border-radius: 14px; }
+.active { background-color: #f1f2f4; }
+.sheet-head { margin: 0 0 6px 10px; }
