@@ -1,5 +1,3 @@
-<div align="center">
-
 # ToDo
 
 >用手机自带的便签用多了，感觉差点意思，所以使用AI开发了一款类似的应用，开源出来希望能帮助到大家
@@ -8,6 +6,8 @@
 
 用同一张卡片记录普通笔记、每日待办、每周待办、每月待办与长期计划。  
 无需注册或登录，数据仅保存在本机 SQLite 数据库中（当前无云同步与云端备份）。
+
+<div align="center">
 
 `Android` · `uni-app x` · `Vapor` · `TypeScript` · `UTS / Kotlin`
 
@@ -32,9 +32,9 @@
 
 |        首页与待办        |      文本与清单编辑      |
 | :----------------------: | :----------------------: |
-| ![home](static\home.jpg) | ![edit](static\edit.jpg) |
+| ![home](static/home.jpg) | ![edit](static/edit.jpg) |
 |       **每日待办**       |       **每周待办**       |
-|  ![day](static\day.jpg)  | ![week](static\week.jpg) |
+|  ![day](static/day.jpg)  | ![week](static/week.jpg) |
 
 ## 核心功能
 
