@@ -16,7 +16,8 @@
         @change="day = $event" @calendar="calendar = true" />
       <view v-if="failed" class="empty" @click="reload"><text class="label">读取失败，点此重试</text></view>
       <PeriodList v-else-if="period" @scope="periodScope = $event" class="folder-period" :notes="notes" :period="period" :start="start" :now="now"
-        :open-id="openId" prefix="folder-" :selected-ids="selectedIds"
+        :open-id="openId" prefix="folder-" :selected-ids="selectedIds" :viewport="height"
+        @loaded="periodCards = $event"
         @change="selectDate" @calendar="calendar = true" @reveal="reveal" @edit="edit" @toggle="toggle"
         @schedule="startSchedule" @remove="remove" @longpress="enterSelecting" @select="toggleSelected" />
       <view v-else-if="items.length === 0" class="empty">
@@ -24,11 +25,11 @@
         <text class="empty-title">{{ emptyTitle }}</text>
         <text class="hint">{{ emptyHint }}</text>
       </view>
-      <scroll-view v-else id="cards-folder" class="folder-list" direction="vertical" @scroll="scroll" :show-scrollbar="false">
+      <scroll-view v-else id="cards-folder" class="folder-list" :direction="swiping ? 'none' : 'vertical'" @scroll="scroll" :show-scrollbar="false">
         <view v-for="group in rendered" :key="group.id">
           <text v-if="group.heading" class="pin-heading">{{ group.heading }}</text>
           <view :style="{ height: group.before + 'px' }" />
-          <NoteCard v-for="note in group.rows" :key="note.id"
+          <NoteCard v-for="note in group.rows" @swipe="swiping = $event" :key="note.id"
             :card-id="'folder-' + note.id" :note="note" :now="now" :open-id="openId"
             :selecting="selecting" :selected="selected.has(note.id)"
             @reveal="reveal" @edit="edit" @toggle="toggle" @schedule="startSchedule" @remove="remove"
@@ -37,9 +38,14 @@
         </view>
         <view class="spacer" />
       </scroll-view>
+      <CreateButton v-if="builtin || isFolder" :selecting="selecting" @create="edit('')" />
     </view>
     <SelectionBar :ids="selectedIds" :pinned="allPinned" :moving="moving"
       :folder-id="folderId" @move="moving = $event" @done="reload" />
+    <TransitionPanel v-if="editing" :ready="ready" :panel-style="panelStyle" :scrim-style="scrimStyle">
+      <EditorTransition :source="card" :note-id="card?.id ?? ''" :day="start" :category="builtin" :folder-id="folderId"
+        :toolbar-cut="panelStyle.toolbarCut" :ready="ready" :back-request="backRequest" @leave="closeEditor" />
+    </TransitionPanel>
     <ScheduleSheet v-if="target" :initial="initial" :date-only="false"
       @close="target = null" @apply="applyChange" />
     <ScheduleSheet v-if="calendar" :initial="calendarInitial" :date-only="true"
@@ -70,7 +76,11 @@
 
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { onLoad, onShow, onHide, onUnload, onBackPress } from '@dcloudio/uni-app'
+import { onLoad, onShow, onHide, onUnload, onBackPress, onResize } from '@dcloudio/uni-app'
+import CreateButton from '../../components/CreateButton.uvue'
+import TransitionPanel from '../../components/TransitionPanel.uvue'
+import EditorTransition from '../../components/EditorTransition.uvue'
+import { usePageTransition } from '../../lib/pageTransition'
 import SelectionHeader from '../../components/SelectionHeader.uvue'
 import SelectionBar from '../../components/SelectionBar.uvue'
 import { useSelection } from '../../lib/selection'
@@ -112,7 +122,8 @@ const items = computed(() => {
   return notes.value.filter(n => n.folder_id === folderId.value).sort(byNewest)
 })
 const grouped = computed(() => pinGroups(items.value))
-const { groups: rendered, scroll } = useCardWindow(() => 'folder', () => grouped.value, closeActions, new Map())
+const { groups: rendered, swiping, cards, scroll, height } = useCardWindow(() => 'folder', () => grouped.value, closeActions, new Map())
+const periodCards = shallowRef<Note[]>([])
 const periodScope = shallowRef<NoteIndex[]>([])
 const emptyTitle = computed(() => {
   if (builtin.value === 'all') return '还没有笔记'
@@ -121,10 +132,10 @@ const emptyTitle = computed(() => {
   return '这个文件夹还没有笔记'
 })
 const emptyHint = computed(() => {
-  if (builtin.value === 'all') return '回首页轻点右下角的 ＋，记下第一个想法'
-  if (builtin.value === 'todo') return '回首页轻点右下角的 ＋，安排这一天'
-  if (builtin.value === 'plan') return '回首页轻点右下角的 ＋，设定一个目标'
-  return '在编辑页点击「选择文件夹」把笔记放进来'
+  if (builtin.value === 'all') return '轻点右下角的 ＋，记下第一个想法'
+  if (builtin.value === 'todo') return '轻点右下角的 ＋，安排这一天'
+  if (builtin.value === 'plan') return '轻点右下角的 ＋，设定一个目标'
+  return '轻点右下角的 ＋，在这里新建笔记'
 })
 
 function reload() {
@@ -149,10 +160,15 @@ const { selectedIds, selected, selecting, allSelected, allPinned, moving, enterS
 )
 watch(start, clearSelection)
 
+// 周、月列表单独渲染，开合动画跟随各自实际显示的卡片。
+const { card, panelStyle, scrimStyle, editing, ready, backRequest, openEditor, closeEditor,
+  dismissTransition, resetTransition, resizeCreate } =
+  usePageTransition('folder-', notes, () => period.value ? periodCards.value : cards.value)
+
 function edit(id: string) {
   if (failed.value) return reload()
   closeActions()
-  uni.navigateTo({ url: '/pages/editor/index?id=' + encodeURIComponent(id) })
+  openEditor(id)
 }
 function changeDay(value: Schedule) {
   if (value.todo_date) selectDate(value.todo_date)
@@ -224,8 +240,16 @@ onShow(() => {
   timer = setInterval(() => { now.value = Date.now() }, 10000)
 })
 onHide(stopTimer)
-onUnload(stopTimer)
+onResize(event => {
+  height.value = event.size.windowHeight
+  resizeCreate(height.value)
+})
+onUnload(() => {
+  stopTimer()
+  resetTransition()
+})
 onBackPress(() => {
+  if (dismissTransition()) return true
   if (target.value || calendar.value) {
     target.value = null
     calendar.value = false
@@ -243,7 +267,7 @@ onBackPress(() => {
 @import "../../lib/panel.css";
 @import "../../lib/sheet.css";
 .screen { background-color: #f3f4f6; }
-.frame { padding: 0 18px; }
+.frame { position: relative; padding: 0 18px; }
 .header { margin: 14px 0 14px; }
 .header-side { width: 44px; }
 .end { justify-content: flex-end; }
@@ -258,7 +282,7 @@ onBackPress(() => {
 .art { width: 178px; height: 150px; }
 .empty-title { margin-top: 16px; color: #343841; font-size: 19px; font-weight: bold; }
 .hint { margin-top: 9px; color: #838995; font-size: 14px; }
-.spacer { height: 96px; }
+.spacer { height: 120px; }
 .danger { color: #d6453e; font-size: 16px; }
 .name-input { height: 48px; padding: 0 2px; margin: 4px 0 8px; font-size: 16px; color: #191b21; background-color: transparent; border-bottom: 1px solid #d9dce2; border-radius: 0; }
 .rename-actions { margin-top: 4px; }

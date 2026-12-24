@@ -4,6 +4,10 @@
       <SelectionHeader :count="selectedIds.length" :all="allSelected" @cancel="clearSelection" @all="toggleAll">
         <view class="row between header">
           <view id="notebook-button" class="book" @click="openNotebook"><image class="icon" src="/static/book.png" /></view>
+          <view class="grow" />
+          <view id="agenda-button" class="book agenda-entry" aria-label="日程" @click="openAgenda">
+            <image class="icon" src="/static/date.png" />
+          </view>
           <view id="search-entry" class="row search" :style="{ opacity: searchOrigin && progress > 0 ? 0 : 1 }" @click="openSearch">
             <image class="search-icon" src="/static/search.png" />
             <text class="search-hint">搜索</text>
@@ -34,11 +38,11 @@
           <text class="empty-title">{{ emptyTitle }}</text>
           <text class="hint">{{ emptyHint }}</text>
         </view>
-        <scroll-view v-else :key="listKey" :id="'cards-' + listKey" class="home-list" direction="vertical" :scroll-top="initialTop" @scroll="scroll" :show-scrollbar="false">
+        <scroll-view v-else :key="listKey" :id="'cards-' + listKey" class="home-list" :direction="swiping ? 'none' : 'vertical'" :scroll-top="initialTop" @scroll="scroll" :show-scrollbar="false">
           <view v-for="group in rendered" :key="group.id">
             <text v-if="group.heading" class="pin-heading">{{ group.heading }}</text>
             <view :style="{ height: group.before + 'px' }" />
-            <NoteCard v-for="note in group.rows" :key="note.id"
+            <NoteCard v-for="note in group.rows" @swipe="swiping = $event" :key="note.id"
               :card-id="'home-' + note.id" :note="note" :now="now" :open-id="openId"
               :selecting="selecting" :selected="selected.has(note.id)"
               @longpress="enterSelecting" @select="toggleSelected"
@@ -49,7 +53,7 @@
         </scroll-view>
         <view v-if="shownTab !== tab" class="transition-layer" @click.stop="closeActions" />
       </view>
-      <view id="create-button" class="add" :class="{ 'add-hidden': selecting }" @click="!selecting && edit('')"><image class="plus" src="/static/plus.png" /></view>
+      <CreateButton :selecting="selecting" @create="edit('')" />
     </view>
     <SelectionBar :ids="selectedIds" :pinned="allPinned" :moving="moving"
       :folder-id="folders[shownTab - tabs.length]?.id" @move="moving = $event" @done="reload" />
@@ -59,25 +63,17 @@
         @leave="closePanel" @reload="reload" @change="syncNotes" />
       <view v-if="!ready" class="transition-layer" @click.stop="closeActions" />
     </view>
-    <view v-if="transitionTarget === 'notebooks' || editing" class="transition-layer">
-      <view v-if="!ready" class="transition-layer motion-scrim" :style="scrimStyle" />
-      <view class="transition-layer motion-paper" :style="panelStyle.outer">
-        <view class="transition-layer motion-paper" :style="panelStyle.inner">
-          <view class="transition-layer" :style="panelStyle.content">
-            <NotebookView v-if="transitionTarget === 'notebooks'" :counts="counts" :items="items" :failed="failed || foldersFailed"
-              @reorder="moveNotebook"
-              @leave="closePanel" @choose="openDefault" @add="creating = true" @reload="retryNotebook" />
-            <EditorTransition v-else :source="card" :note-id="card?.id ?? ''" :day="dateFor(category)" :category="category"
-              :folder-id="tab >= tabs.length ? folders[tab - tabs.length]?.id ?? '' : ''" :toolbar-cut="panelStyle.toolbarCut"
-              :ready="ready" :back-request="backRequest" @leave="closeEditor" />
-          </view>
-        </view>
-      </view>
-      <view v-if="panelStyle.plus" class="transition-layer create-symbol" :style="panelStyle.plus">
-        <image class="plus" src="/static/plus.png" />
-      </view>
-      <view v-if="!ready" class="transition-layer" @click.stop="closeActions" />
-    </view>
+    <TransitionPanel v-if="transitionTarget === 'notebooks' || transitionTarget === 'agenda' || editing"
+      :ready="ready" :panel-style="panelStyle" :scrim-style="scrimStyle">
+      <NotebookView v-if="transitionTarget === 'notebooks'" ref="notebook" :counts="counts" :items="items" :failed="failed || foldersFailed"
+        @reorder="moveNotebook" @imported="refreshNotebooks"
+        @leave="closePanel" @choose="openDefault" @add="creating = true" @reload="retryNotebook" />
+      <AgendaView v-else-if="transitionTarget === 'agenda'" :source="notes" :now="now" :failed="failed"
+        :return-request="backRequest" :viewport="height" @leave="closePanel" @reload="reload" @change="notes = $event" />
+      <EditorTransition v-else :source="card" :note-id="card?.id ?? ''" :day="dateFor(category)" :category="category"
+        :folder-id="tab >= tabs.length ? folders[tab - tabs.length]?.id ?? '' : ''" :toolbar-cut="panelStyle.toolbarCut"
+        :ready="ready" :back-request="backRequest" @leave="closeEditor" />
+    </TransitionPanel>
     <ScheduleSheet v-if="panel === 'calendar'" :initial="calendarInitial"
       :date-only="true" @close="panel = ''" @apply="changeDay" />
     <ScheduleSheet v-if="target" :initial="initial" :date-only="false"
@@ -92,6 +88,8 @@ import { onShow, onHide, onUnload, onBackPress, onResize } from '@dcloudio/uni-a
 import ScheduleSheet from '../../components/ScheduleSheet.uvue'
 import FolderDialog from '../../components/FolderDialog.uvue'
 import EditorTransition from '../../components/EditorTransition.uvue'
+import CreateButton from '../../components/CreateButton.uvue'
+import TransitionPanel from '../../components/TransitionPanel.uvue'
 import SearchView from '../../components/SearchView.uvue'
 import { openCategory, tabCounts, useNotebooks } from '../../lib/folders'
 import { useNotebookDrag } from '../../lib/notebookDrag'
@@ -99,6 +97,7 @@ import DailyOverview from '../../components/DailyOverview.uvue'
 import PeriodList from '../../components/PeriodList.uvue'
 import { useCalendar, useCardActions } from '../../lib/scheduling'
 import NotebookView from '../../components/NotebookView.uvue'
+import AgendaView from '../../components/AgendaView.uvue'
 import { usePageTransition } from '../../lib/pageTransition'
 import { useTabTransition } from '../../lib/tabTransition'
 import SelectionHeader from '../../components/SelectionHeader.uvue'
@@ -126,6 +125,7 @@ const failed = ref(false)
 const now = ref(Date.now())
 const panel = ref('')
 const creating = ref(false)
+const notebook = ref<InstanceType<typeof NotebookView> | null>(null)
 const { day, week, month, period, start, dateFor, calendarInitial, selectDate } = useCalendar(now, () => tabTypes[shownTab.value] ?? '')
 const { openId, reveal, closeActions, toggle, remove, target, initial, startSchedule, applyChange } =
   useCardActions(reload)
@@ -156,7 +156,7 @@ const listKey = computed(() => {
   return 'folder-' + (folders.value[shownTab.value - tabs.length]?.id ?? '')
 })
 const grouped = computed(() => pinGroups(visible.value))
-const { groups: rendered, cards, failed: pageFailed, scroll, height, initialTop } = useCardWindow(
+const { groups: rendered, swiping, cards, failed: pageFailed, scroll, height, initialTop } = useCardWindow(
   () => listKey.value, () => grouped.value, closeActions, positions
 )
 const periodScope = shallowRef<NoteIndex[]>([])
@@ -210,6 +210,12 @@ function openNotebook() {
   closeActions()
   startTransition('notebooks')
 }
+// 保留首页原有分类与日期，日程在独立面板中浏览。
+function openAgenda() {
+  closeActions()
+  now.value = Date.now()
+  startTransition('agenda')
+}
 function addCreatedFolder(name: string) {
   if (addFolder(name)) creating.value = false
 }
@@ -261,6 +267,7 @@ function reload() {
 }
 function dismiss(): boolean {
   if (dismissSelection()) return true
+  if (notebook.value?.dismissMenu()) return true
   if (creating.value) {
     creating.value = false
     return true
@@ -286,8 +293,8 @@ function keepSelectedFolder(folderId: string) {
   const target = index >= 0 ? tabs.length + index : items.value[0].index
   if (target !== tab.value || target !== shownTab.value) selectTab(target)
 }
-onShow(() => {
-  stop()
+// 导入可能插入创建时间更早的文件夹，按原 ID 恢复当前选中项。
+function refreshNotebooks() {
   const activeFolderId = tab.value >= tabs.length ? folders.value[tab.value - tabs.length]?.id ?? '' : ''
   reload()
   reloadNotebooks()
@@ -298,6 +305,11 @@ onShow(() => {
   } else if (tab.value >= tabs.length) {
     keepSelectedFolder(activeFolderId)
   }
+}
+onShow(() => {
+  stop()
+  // 从文件选择器返回时，避免同步查询等待正在执行的导入事务。
+  if (!notebook.value?.isTransferring()) refreshNotebooks()
   timer = setInterval(() => { now.value = Date.now() }, 10000)
 })
 onBackPress(() => dismiss())
@@ -324,6 +336,7 @@ onUnload(() => {
 .tabs { height: 45px; margin-bottom: 18px; }
 .book, .tab { height: 45px; align-items: center; justify-content: center; border-radius: 13px; background-color: #ffffff; }
 .book { width: 46px; }
+.agenda-entry { margin-right: 10px; }
 .tab { flex-grow: 1; flex-shrink: 0; position: relative; padding: 0 12px; transition-property: background-color; transition-duration: 120ms; }
 .lifted { z-index: 2; background-color: #ffe8ab; }
 .spaced { margin-left: 8px; }
@@ -338,9 +351,5 @@ onUnload(() => {
 .art { width: 178px; height: 150px; }
 .empty-title { margin-top: 16px; color: #343841; font-size: 19px; font-weight: bold; }
 .hint { margin-top: 9px; color: #838995; font-size: 14px; }
-.add { position: absolute; bottom: 36px; right: 24px; width: 64px; height: 64px; border-radius: 32px; background-color: #ffb400; box-shadow: 0 6px 16px rgba(237,164,2,0.3); align-items: center; justify-content: center; opacity: 1; transform: scale(1); transition-property: opacity, transform; transition-duration: 150ms; transition-timing-function: ease-out; }
-.add-hidden { opacity: 0; transform: scale(0.78); pointer-events: none; }
-.plus { width: 36px; height: 36px; }
-.create-symbol { align-items: center; justify-content: center; }
 .spacer { height: 120px; }
 </style>

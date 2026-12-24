@@ -7,7 +7,9 @@
         </view>
         <text class="title grow">笔记管理</text>
         <view class="row header-side end">
-          <view class="add" @click="emit('add')"><image class="plus" src="/static/plus.png" /></view>
+          <view class="touch add" @click="menu = true">
+            <view class="plus-horizontal" /><view class="plus-vertical" />
+          </view>
         </view>
       </view>
       <text v-if="failed" class="error" @click="emit('reload')">读取失败，点此重试</text>
@@ -32,11 +34,23 @@
       </view>
       <text class="version" :style="{ marginBottom: bottom + 'px' }">版本 {{ versionName }}</text>
     </view>
+    <view v-if="menu" class="overlay" :style="{ paddingTop: (top + 62) + 'px' }" @click="menu = false">
+      <view class="menu-anchor">
+        <view class="menu">
+          <view class="menu-item" hover-class="item-pressed" @click="create"><text class="label">创建文件夹</text></view>
+          <view class="menu-item divide" hover-class="item-pressed" @click="chooseBackup(true)"><text class="label">导入数据</text></view>
+          <view class="menu-item divide" hover-class="item-pressed" @click="chooseBackup(false)"><text class="label">导出数据</text></view>
+        </view>
+      </view>
+    </view>
+    <view v-if="progress" class="overlay busy" @click.stop="dismissMenu"><text class="progress">{{ progress }}</text></view>
   </view>
 </template>
 
 <script setup lang="ts">
+import { ref } from 'vue'
 import { versionName } from '../manifest.json'
+import { useBackup } from '../lib/backup'
 import type { NotebookItem } from '../lib/folders'
 import { useNotebookDrag } from '../lib/notebookDrag'
 
@@ -45,10 +59,35 @@ const top = info.statusBarHeight ?? 0
 const bottom = (info.safeAreaInsets?.bottom ?? 0) + 12
 const props = defineProps<{ counts: number[]; items: NotebookItem[]; failed: boolean }>()
 const emit = defineEmits<{
-  leave: []; reload: []; choose: [index: number]; add: []; reorder: [from: number, to: number]
+  leave: []; reload: []; imported: []; choose: [index: number]; add: []; reorder: [from: number, to: number]
 }>()
 const drag = useNotebookDrag(false, () => props.items, (from, to) => emit('reorder', from, to))
 const { active, rows } = drag
+const menu = ref(false)
+const { progress, transfer } = useBackup(() => props.items, () => emit('imported'))
+
+function create() {
+  menu.value = false
+  emit('add')
+}
+
+function chooseBackup(importing: boolean) {
+  menu.value = false
+  if (props.failed) {
+    uni.showToast({ title: '请先重试读取本机数据', icon: 'none' })
+    return
+  }
+  transfer(importing)
+}
+
+// 系统返回优先收起菜单，读写期间保留当前页面接收结果。
+function dismissMenu(): boolean {
+  if (progress.value) return true
+  if (!menu.value) return false
+  menu.value = false
+  return true
+}
+defineExpose({ dismissMenu, isTransferring: () => !!progress.value })
 
 // 两个笔记管理入口共用作者图片页。
 function openAuthor(type: string) {
@@ -72,8 +111,15 @@ function openItem(item: NotebookItem) {
 .title { text-align: center; font-size: 17px; font-weight: bold; color: #191b21; height: 44px; line-height: 44px; }
 .back { margin-left: -6px; }
 .nav-icon { width: 24px; height: 24px; }
-.add { width: 36px; height: 36px; border-radius: 18px; background-color: #ffb400; align-items: center; justify-content: center; }
-.plus { width: 20px; height: 20px; }
+.add { position: relative; margin-right: -6px; }
+.plus-horizontal { width: 22px; height: 2px; border-radius: 1px; background-color: #000000; }
+.plus-vertical { position: absolute; top: 11px; left: 21px; width: 2px; height: 22px; border-radius: 1px; background-color: #000000; }
+.overlay { position: absolute; left: 0; right: 0; top: 0; bottom: 0; align-items: center; z-index: 10; }
+.menu-anchor { width: 100%; max-width: 680px; padding-right: 18px; align-items: flex-end; }
+.menu { width: 152px; padding: 4px 6px; border-radius: 16px; background-color: #ffffff; box-shadow: 0 4px 20px rgba(20,25,36,0.16); }
+.menu-item { height: 48px; justify-content: center; padding: 0 14px; border-radius: 10px; }
+.busy { justify-content: center; background-color: rgba(20,25,36,0.15); }
+.progress { padding: 16px 24px; border-radius: 14px; background-color: #ffffff; color: #191b21; font-size: 15px; }
 .error { font-size: 14px; color: #d6453e; padding: 10px 12px; margin-bottom: 12px; background-color: #fff3ed; border-radius: 12px; }
 .card { background-color: #ffffff; border-radius: 18px; padding: 0 6px; overflow: hidden; }
 .item { height: 60px; padding: 0 12px; border-radius: 14px; align-items: center; position: relative; background-color: #ffffff; transition-property: background-color; transition-duration: 120ms; }

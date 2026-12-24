@@ -29,8 +29,8 @@ export function fade(p: number, start: number, end: number): number {
   return t * t * (3 - 2 * t)
 }
 
-// 首页和搜索页分别保存动画与编辑状态，避免搜索结果覆盖首页的返回位置。
-export function usePageTransition(prefix: string, notes: Ref<NoteIndex[]>, list: () => Note[]) {
+// 各列表独立保存动画与编辑状态，内嵌日程页使用自己的新建按钮。
+export function usePageTransition(prefix: string, notes: Ref<NoteIndex[]>, list: () => Note[], createId = 'create-button') {
   const transitionTarget = ref('')
   const progress = ref(0)
   const sheetOpacity = ref(0)
@@ -68,7 +68,7 @@ export function usePageTransition(prefix: string, notes: Ref<NoteIndex[]>, list:
     const box = bounds.value
     const p = progress.value
     if (!box || p >= 1) return { outer: paperStyle.value, inner: {}, content: {}, toolbarCut: 0, plus: null }
-    const notebook = transitionTarget.value === 'notebooks'
+    const fromHeader = transitionTarget.value === 'notebooks' || transitionTarget.value === 'agenda'
     const creating = transitionTarget.value === 'create'
     const r = 1 - p
     const scale = p + box.scale * r
@@ -77,7 +77,7 @@ export function usePageTransition(prefix: string, notes: Ref<NoteIndex[]>, list:
     // 新建页从圆形加号展开，圆角按屏幕上的实际尺寸计算。
     const radius = creating
       ? box.height / 2 * (1 - fade(p, 0.08, 1)) / scale + 'px'
-      : (notebook ? 13 / scale : 18) * (1 - fade(p, 0.65, 1)) + 'px'
+      : (fromHeader ? 13 / scale : 18) * (1 - fade(p, 0.65, 1)) + 'px'
     const tint = creating ? 1 - fade(p, 0, 0.23) : 0
     const paperColor = tint > 0
       ? 'rgb(255, ' + Math.round(255 - 75 * tint) + ', ' + Math.round(255 * (1 - tint)) + ')'
@@ -98,11 +98,11 @@ export function usePageTransition(prefix: string, notes: Ref<NoteIndex[]>, list:
       inner: {
         transform: 'translateY(' + -cut + 'px)',
         borderRadius: radius,
-        backgroundColor: notebook ? '#f3f4f6' : paperColor
+        backgroundColor: fromHeader ? '#f3f4f6' : paperColor
       },
       content: {
         transform: 'translateY(' + cut + 'px)',
-        opacity: creating ? fade(p, 0.15, 0.68) : notebook ? fade(p, 0.04, 0.65) : fade(p, 0.08, 0.52)
+        opacity: creating ? fade(p, 0.15, 0.68) : fromHeader ? fade(p, 0.04, 0.65) : fade(p, 0.08, 0.52)
       }
     }
   })
@@ -132,7 +132,8 @@ export function usePageTransition(prefix: string, notes: Ref<NoteIndex[]>, list:
       return
     }
     const elementId = card.value ? prefix + card.value.id :
-      transitionTarget.value === 'create' ? 'create-button' : 'notebook-button'
+      transitionTarget.value === 'create' ? createId :
+      transitionTarget.value === 'agenda' ? 'agenda-button' : 'notebook-button'
     const rect = uni.getElementById(elementId)?.getBoundingClientRect()
     if (!rect || rect.width <= 0 || rect.height <= 0 || rect.top >= h || rect.bottom <= 0 || w <= 0 || h <= 0) return
     const top = Math.max(0, rect.top)
@@ -209,8 +210,8 @@ export function usePageTransition(prefix: string, notes: Ref<NoteIndex[]>, list:
     frame = requestAnimationFrame(step)
   }
 
-  // 搜索和笔记本直接在首页上方展开。
-  function startTransition(target: 'search' | 'notebooks') {
+  // 首页顶部入口直接在当前页面上方展开。
+  function startTransition(target: 'search' | 'notebooks' | 'agenda') {
     if (transitionTarget.value) return
     transitionTarget.value = target
     measure()
@@ -275,7 +276,7 @@ export function usePageTransition(prefix: string, notes: Ref<NoteIndex[]>, list:
     collapse(listChanged)
   }
 
-  // 搜索页先处理内部编辑器、弹层和侧滑菜单。
+  // 搜索和日程先处理内部编辑器及弹层。
   function dismissTransition() {
     if (!transitionTarget.value) return false
     if (closing) return true

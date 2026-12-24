@@ -1,0 +1,187 @@
+<template>
+  <view class="screen" :style="{ paddingTop: top + 'px' }">
+    <view class="frame" @click="closeActions">
+      <view class="row header">
+        <view class="side">
+          <view class="touch back" aria-label="返回" @click="back"><image class="arrow" src="/static/arrow.png" /></view>
+        </view>
+        <text class="title grow">日程</text>
+        <view class="side" @click="picked = ''"><text class="today">今天</text></view>
+      </view>
+      <AgendaCalendar :day="day" :today="today" :marked="marked" @change="picked = $event" />
+      <view v-if="failed || pageFailed" class="error" @click="emit('reload')">
+        <text class="muted">读取失败，点此重试</text>
+      </view>
+      <scroll-view v-else :key="day" :id="'cards-' + day" class="list" :direction="swiping ? 'none' : 'vertical'"
+        :show-scrollbar="false" :scroll-top="initialTop" @scroll="scroll">
+        <view v-for="(group, i) in rendered" :key="group.id" class="section">
+          <view class="row section-head" @click="collapsed[group.id] = group.open">
+            <text class="section-name">{{ group.heading }}</text>
+            <text class="range" :max-lines="1">{{ sections[i].range }}</text>
+            <TaskProgress :compact="true" :done="sections[i].done" :total="group.cards.length" />
+            <image class="fold" :class="{ expanded: group.open }" src="/static/right.png" />
+          </view>
+          <view v-if="group.open" class="tasks-wrap">
+            <!-- 阴影单独绘制，避免勾选重排时移动的整行带上阴影偏移。 -->
+            <view class="tasks-shadow" />
+            <view class="tasks">
+              <view v-if="!group.cards.length" class="empty" @click="create(sections[i].kind)">
+                <text class="muted">暂无待办，点击添加</text>
+              </view>
+              <view :style="{ height: group.before + 'px' }" />
+              <NoteCard v-for="(note, index) in group.rows" @swipe="swiping = $event" :key="note.id" :card-id="'agenda-' + note.id"
+                :agenda="true" :divider="index > 0 || group.before > 0" :note="note" :now="now" :open-id="openId"
+                @reveal="reveal" @edit="openEditor" @toggle="toggle" @schedule="startSchedule" @remove="remove" />
+              <view :style="{ height: group.after + 'px' }" />
+            </view>
+          </view>
+        </view>
+        <view class="spacer" />
+      </scroll-view>
+      <CreateButton v-if="!failed && !pageFailed" button-id="agenda-create" :selecting="false" @create="choosing = true" />
+    </view>
+    <ScheduleSheet v-if="target" :initial="initial" :date-only="false"
+      @close="target = null" @apply="applyChange" />
+    <view v-if="choosing" class="shade" @click="choosing = false">
+      <view class="sheet">
+        <view class="row between sheet-head">
+          <text class="heading">新建待办</text>
+          <view class="touch" @click="choosing = false"><image class="icon" src="/static/close.png" /></view>
+        </view>
+        <view v-for="section in sections" :key="section.id" class="option between" hover-class="pressed" @click="create(section.kind)">
+          <text class="label">{{ section.heading }}</text>
+          <text class="muted">{{ section.range }}</text>
+        </view>
+      </view>
+    </view>
+    <TransitionPanel v-if="editing" :ready="ready" :panel-style="panelStyle" :scrim-style="scrimStyle">
+      <EditorTransition :source="card" :note-id="card?.id ?? ''" :day="day" :category="category" folder-id=""
+        :toolbar-cut="panelStyle.toolbarCut" :ready="ready" :back-request="backRequest" @leave="closeEditor" />
+    </TransitionPanel>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import AgendaCalendar from './AgendaCalendar.uvue'
+import CreateButton from './CreateButton.uvue'
+import EditorTransition from './EditorTransition.uvue'
+import NoteCard from './NoteCard.uvue'
+import ScheduleSheet from './ScheduleSheet.uvue'
+import TaskProgress from './TaskProgress.uvue'
+import TransitionPanel from './TransitionPanel.uvue'
+import { useCardWindow } from '../lib/cardWindow'
+import { usePageTransition } from '../lib/pageTransition'
+import { useCardActions } from '../lib/scheduling'
+import { dayKey, inPeriod, monthStart, onDay, sortNotes, weekLabel, weekStart,
+  type NoteIndex, type Period } from '../lib/notes'
+
+type Scope = 'todo' | Period
+const props = defineProps<{
+  source: NoteIndex[]; now: number; failed: boolean; returnRequest: number; viewport: number
+}>()
+const emit = defineEmits<{ leave: []; reload: []; change: [items: NoteIndex[]] }>()
+const top = uni.getWindowInfo().statusBarHeight ?? 0
+const picked = ref('')
+const today = computed(() => dayKey(props.now))
+const day = computed(() => picked.value || today.value)
+const collapsed = ref<Record<string, boolean>>({})
+const choosing = ref(false)
+const category = ref<Scope>('todo')
+const notes = computed({
+  get: () => props.source,
+  set: (items: NoteIndex[]) => emit('change', items)
+})
+
+// 日期圆点只标记具体某天的待办，周、月待办各自独立统计。
+const marked = computed(() => {
+  const dates = new Set<string>()
+  for (const note of notes.value) {
+    if (note.kind === 'todo' && note.todo_date) dates.add(note.todo_date)
+  }
+  return dates
+})
+
+function section(kind: Scope, heading: string, range: string, items: NoteIndex[]) {
+  return {
+    id: kind, kind, heading, range, open: !collapsed.value[kind],
+    cards: sortNotes(items, true), done: items.filter(n => n.completed_at != null).length
+  }
+}
+
+// 由同一个选中日计算三个区间，跨周、跨月和跨年时同步切换。
+const sections = computed(() => {
+  const selected = day.value
+  const week = weekStart(selected)
+  const month = monthStart(selected)
+  const label = Number(selected.slice(5, 7)) + '月'
+  return [
+    section('todo', selected === today.value ? '今日待办' : '当日待办',
+      label + Number(selected.slice(8)) + '日', notes.value.filter(n => onDay(n, selected))),
+    section('week', week === weekStart(today.value) ? '本周待办' : '该周待办',
+      weekLabel(week, true), inPeriod(notes.value, 'week', week)),
+    section('month', month === monthStart(today.value) ? '本月待办' : '该月待办',
+      label, inPeriod(notes.value, 'month', month))
+  ]
+})
+
+const { openId, reveal, closeActions, toggle, remove, target, initial, startSchedule, applyChange } =
+  useCardActions(() => emit('reload'))
+
+// 沿用首页分页缓存，只有滚动窗口中的行需要取笔记正文。
+const { groups: rendered, swiping, cards, scroll, height, initialTop, failed: pageFailed } =
+  useCardWindow(() => day.value, () => sections.value, closeActions, new Map(), { row: 52, header: 60, empty: 52 })
+const { card, panelStyle, scrimStyle, editing, ready, backRequest, openEditor, closeEditor,
+  dismissTransition, resetTransition, resizeCreate } =
+  usePageTransition('agenda-', notes, () => cards.value, 'agenda-create')
+
+// 新建时沿用正在浏览的日、周或月，并展开对应分组。
+function create(kind: Scope) {
+  choosing.value = false
+  category.value = kind
+  collapsed.value[kind] = false
+  openEditor('')
+}
+
+// 系统返回与左上角返回共用关闭顺序。
+function back() {
+  if (dismissTransition()) return
+  if (target.value) target.value = null
+  else if (choosing.value) choosing.value = false
+  else if (openId.value) closeActions()
+  else emit('leave')
+}
+watch(() => props.returnRequest, back)
+watch(() => props.viewport, value => {
+  height.value = value
+  resizeCreate(value)
+})
+onBeforeUnmount(resetTransition)
+</script>
+
+<style>
+@import "../lib/panel.css";
+@import "../lib/sheet.css";
+.screen { background-color: #f3f4f6; }
+.frame { position: relative; padding: 0 17px; }
+.header { margin: 10px 0 14px; }
+.side { width: 54px; }
+.back { margin-left: -7px; }
+.arrow { width: 24px; height: 24px; }
+.title { text-align: center; font-size: 20px; font-weight: bold; color: #191b21; line-height: 44px; }
+.today { text-align: right; line-height: 44px; font-size: 17px; color: #b87700; font-weight: bold; }
+.list { flex: 1; margin: 0 -8px; }
+.section { padding: 0 8px; }
+.section-head { height: 60px; padding: 10px 2px 0; }
+.section-name { font-size: 18px; color: #191b21; font-weight: bold; }
+.range { font-size: 14px; margin-left: 10px; color: #767b84; flex-grow: 1; flex-shrink: 0; }
+.fold { width: 15px; height: 15px; margin-left: 10px; opacity: 0.75; transition-property: transform; transition-duration: 160ms; }
+.expanded { transform: rotate(90deg); }
+.tasks-wrap { position: relative; }
+.tasks-shadow { position: absolute; top: 0; bottom: 0; left: 0; right: 0; border-radius: 16px; background-color: #ffffff; box-shadow: 0 3px 10px rgba(27,32,45,0.04); pointer-events: none; }
+.tasks { border-radius: 16px; background-color: #ffffff; overflow: hidden; }
+.pressed { background-color: #f0f1f4; }
+.empty { height: 52px; align-items: center; justify-content: center; }
+.error { padding: 32px; align-items: center; }
+.spacer { height: 120px; }
+</style>

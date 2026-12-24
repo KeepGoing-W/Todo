@@ -1,32 +1,43 @@
 <template>
-  <view class="slot">
-    <view class="actions" :style="{ width: width + 'px', transform: 'translateX(' + (width + pos) + 'px)' }">
-      <view v-if="note.kind !== 'note'" class="action finish" @click.stop="act('toggle')">
-        <text class="action-label">{{ done ? '撤销' : '完成' }}</text>
-      </view>
+  <view :class="agenda ? 'agenda-slot' : 'slot'">
+    <view class="actions" :style="actionStyle">
       <view class="action schedule" @click.stop="act('schedule')"><text class="action-label">待办</text></view>
       <view class="action remove" @click.stop="act('remove')"><text class="action-label">删除</text></view>
     </view>
-    <view :id="cardId" class="card" :class="{ chosen: selected }" :style="{ transform: 'translateX(' + pos + 'px)' }"
-      @touchstart="touchStart" @touchmove="touchMove" @touchend="end" @touchcancel="cancel"
-      @click.stop="tap">
-      <view v-if="note.priority > 0" class="bar" :style="{ backgroundColor: colors[note.priority] }"
-        :aria-label="priorities[note.priority] + '优先级'" />
-      <view class="copy" :class="{ 'copy-selecting': selecting }">
-        <text class="line name" :max-lines="1" :class="{ completed: done }">{{ info.title }}</text>
-        <view class="detail">
-          <text v-if="late" class="late">已逾期</text>
-          <text class="line summary" :max-lines="1" :class="{ completed: done }">{{ info.detail }}</text>
+    <view :id="cardId" :class="agenda ? 'agenda-card' : selected ? 'card chosen' : 'card'" :style="cardStyle"
+      @touchmove="touchMove" @touchend="end" @touchcancel="cancel">
+      <!-- 正文与勾选区并排，各自处理点击，共用外层滑动手势。 -->
+      <view class="card-body" :class="{ 'agenda-body': agenda, 'body-inset': !showCheck }"
+        @touchstart="touchStart($event, 'body')" @click.stop="tap('body')">
+        <template v-if="agenda">
+          <view v-if="note.priority" class="priority" :style="{ backgroundColor: colors[note.priority] }" />
+          <text class="line task-name" :class="{ finished: done }" :max-lines="1">{{ info.title }}</text>
+        </template>
+        <template v-else>
+          <view v-if="note.priority > 0" class="bar" :style="{ backgroundColor: colors[note.priority] }"
+            :aria-label="priorities[note.priority] + '优先级'" />
+          <view class="copy" :class="{ 'copy-inset': selecting }">
+            <text class="line name" :max-lines="1" :class="{ completed: done }">{{ info.title }}</text>
+            <view class="detail">
+              <text v-if="late" class="late">已逾期</text>
+              <text class="line summary" :max-lines="1" :class="{ completed: done }">{{ info.detail }}</text>
+            </view>
+          </view>
+          <view class="select-box" :class="{ 'select-visible': selecting, checked: selected }">
+            <image class="select-tick" :class="{ 'tick-visible': selected }" src="/static/check.png" />
+          </view>
+        </template>
+      </view>
+      <view v-if="showCheck" class="check-touch" :class="{ 'agenda-check': agenda }"
+        :aria-label="done ? '撤销完成' : '完成'" @touchstart="touchStart($event, 'check')" @click.stop="tap('check')">
+        <view class="check" :class="{ 'task-checked': done, 'check-pressed': pressed === 'check' }">
+          <image v-if="done" class="tick" src="/static/check.png" />
         </view>
       </view>
-      <view v-if="done" class="done-icon" :class="{ 'done-selecting': selecting }" aria-label="已完成">
-        <image class="done-tick" src="/static/check.png" />
-      </view>
-      <view class="select-box" :class="{ 'select-visible': selecting, checked: selected }">
-        <image class="select-tick" :class="{ 'tick-visible': selected }" src="/static/check.png" />
-      </view>
-      <view class="press-shadow" :style="{ opacity: pressed ? 1 : 0 }" />
+      <view class="press-shadow" :style="{ opacity: pressed === 'body' ? 1 : 0 }" />
     </view>
+    <!-- 分隔线默认右留 18px，滑动时止于操作区左边缘，避免遮住按钮顶部。 -->
+    <view v-if="agenda && divider" class="divider" :style="{ right: Math.max(18, -pos) + 'px' }" />
   </view>
 </template>
 
@@ -34,8 +45,12 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { colors, priorities, overdue, preview, type Note } from '../lib/notes'
 
-const props = defineProps<{ note: Note; now: number; openId: string; cardId?: string; selecting?: boolean; selected?: boolean }>()
+const props = defineProps<{
+  note: Note; now: number; openId: string; cardId?: string; selecting?: boolean; selected?: boolean
+  agenda?: boolean; divider?: boolean
+}>()
 const emit = defineEmits<{
+  swipe: [active: boolean]
   reveal: [id: string]
   edit: [id: string]
   toggle: [note: Note]
@@ -48,11 +63,21 @@ const info = computed(() => preview(props.note, props.now))
 const done = computed(() => props.note.completed_at != null)
 const late = computed(() => overdue(props.note, props.now))
 const opened = computed(() => props.openId === props.note.id)
-const width = computed(() => props.note.kind === 'note' ? 136 : 204)
-const offset = ref(opened.value ? -width.value : 0)
+// 多选时由选择框占用同一位置，避免误改完成状态。
+const showCheck = computed(() => props.note.kind !== 'note' && !props.selecting)
+const actionWidth = 136
+const offset = ref(opened.value ? -actionWidth : 0)
 const pos = computed(() => Math.round(offset.value))
+// 日程行固定在原有的 52px 容器内，只改变水平位置。
+const cardStyle = computed(() => props.agenda
+  ? { left: pos.value + 'px' }
+  : { transform: 'translateX(' + pos.value + 'px)' })
+const actionStyle = computed(() => props.agenda
+  ? { width: actionWidth + 'px', right: -(actionWidth + pos.value) + 'px' }
+  : { width: actionWidth + 'px', transform: 'translateX(' + (actionWidth + pos.value) + 'px)' })
 const dragging = ref(false)
-const pressed = ref(false)
+type TapArea = 'body' | 'check'
+const pressed = ref<TapArea | ''>('')
 let pressTimer = 0
 let holdTimer = 0
 let animFrame = 0
@@ -60,6 +85,7 @@ let animFrom = 0
 let animTo = 0
 let animStart = 0
 const animDuration = 220
+const swipeSlop = 5
 let startX = 0
 let startY = 0
 let startOffset = 0
@@ -68,7 +94,8 @@ let lastTime = 0
 let velocityX = 0
 let tracking = false
 let suppressTapUntil = 0
-let suppressClick = false
+// 点击可能晚于按压动画结束，单独记录这次触摸的起点。
+let tapOrigin: TapArea | 'cancelled' | null = null
 
 // 短按保留片刻阴影，滑动或取消时立即释放。
 function clearHold() {
@@ -81,7 +108,7 @@ function clearPress() {
   clearTimeout(pressTimer)
   pressTimer = 0
   clearHold()
-  pressed.value = false
+  pressed.value = ''
 }
 
 function releasePress() {
@@ -95,8 +122,8 @@ function armHold() {
     holdTimer = 0
     if (!tracking || dragging.value || props.selecting) return
     tracking = false
-    pressed.value = false
-    suppressClick = true
+    pressed.value = ''
+    tapOrigin = 'cancelled'
     emit('longpress', props.note)
   }, 420)
 }
@@ -133,16 +160,15 @@ function animateTo(target: number) {
   animFrame = requestAnimationFrame(step)
 }
 
+// 只在横滑开始和结束时通知外层列表，避免每帧更新滚动属性。
+watch(dragging, active => emit('swipe', active), { flush: 'sync' })
 watch(() => props.openId, id => {
   if (id !== '' && id !== props.note.id) {
     clearPress()
     dragging.value = false
     tracking = false
   }
-  if (!dragging.value) animateTo(id === props.note.id ? -width.value : 0)
-})
-watch(width, value => {
-  if (!dragging.value && opened.value) animateTo(-value)
+  if (!dragging.value) animateTo(id === props.note.id ? -actionWidth : 0)
 })
 watch(() => props.selecting, value => {
   if (!value || (!tracking && !dragging.value)) return
@@ -152,42 +178,46 @@ watch(() => props.selecting, value => {
   animateTo(0)
 })
 onBeforeUnmount(() => {
+  if (dragging.value) emit('swipe', false)
   stopAnim()
   clearPress()
 })
 
 // 滑动只展开抽屉菜单，松手不会直接执行任何操作。
-function start(x: number, y: number) {
-  stopAnim()
+function start(x: number, y: number, area: TapArea) {
   clearPress()
-  suppressClick = false
-  pressed.value = !props.openId
+  tapOrigin = area
+  if (!props.openId) pressed.value = area
   startX = x
   startY = y
-  startOffset = offset.value
   lastX = x
   lastTime = Date.now()
   velocityX = 0
   tracking = true
-  if (!props.selecting) armHold()
+  if (area === 'body' && !props.selecting && !props.agenda) armHold()
 }
 function move(x: number, y: number) {
   if (!tracking) return
   const dx = x - startX
   const dy = y - startY
   if (!dragging.value) {
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return
+    // 水平意图明确时提前锁定；斜向或竖向移动仍交给列表。
+    const horizontal = Math.abs(dx) > Math.abs(dy) * 1.2
+    if (horizontal ? Math.abs(dx) < swipeSlop : Math.max(Math.abs(dx), Math.abs(dy)) < 8) return
     clearPress()
-    if (props.selecting || Math.abs(dx) <= Math.abs(dy) * 1.2) {
+    tapOrigin = 'cancelled'
+    if (props.selecting || !horizontal) {
       tracking = false
       return
     }
+    // 只有实际横拖时才接管回弹，轻触、滚动和取消不会让卡片停在半途。
+    stopAnim()
+    startOffset = offset.value
     dragging.value = true
-    startX = x
+    startX += Math.sign(dx) * swipeSlop
     lastX = x
     lastTime = Date.now()
     if (!opened.value) emit('reveal', '')
-    return
   }
   const now = Date.now()
   const dt = now - lastTime
@@ -196,7 +226,7 @@ function move(x: number, y: number) {
     lastX = x
     lastTime = now
   }
-  offset.value = Math.max(-width.value, Math.min(0, startOffset + (x - startX)))
+  offset.value = Math.max(-actionWidth, Math.min(0, startOffset + (x - startX)))
 }
 function end() {
   clearHold()
@@ -207,64 +237,66 @@ function end() {
   }
   if (dragging.value) {
     const fastSwipe = Math.abs(velocityX) > 0.25 && Date.now() - lastTime < 80
-    const threshold = width.value * 0.3
+    const threshold = actionWidth * 0.3
     const reveal = fastSwipe
       ? velocityX < 0
-      : (startOffset === 0 ? offset.value <= -threshold : offset.value < startOffset + threshold)
+      : (opened.value ? offset.value < -actionWidth + threshold : offset.value <= -threshold)
     suppressTapUntil = Date.now() + 250
     dragging.value = false
     tracking = false
     emit('reveal', reveal ? props.note.id : '')
-    animateTo(reveal ? -width.value : 0)
+    animateTo(reveal ? -actionWidth : 0)
     return
   }
   tracking = false
 }
 function cancel() {
   clearPress()
+  tapOrigin = 'cancelled'
   if (dragging.value) {
     suppressTapUntil = Date.now() + 250
     dragging.value = false
-    animateTo(opened.value ? -width.value : 0)
+    animateTo(opened.value ? -actionWidth : 0)
   }
   tracking = false
 }
-function touchStart(event: any) {
+function touchStart(event: any, area: TapArea) {
   if (event.touches.length !== 1) return cancel()
   const p = event.touches[0]
-  start(p.clientX, p.clientY)
+  start(p.clientX, p.clientY, area)
 }
 function touchMove(event: any) {
   if (event.touches.length !== 1) return cancel()
   const p = event.touches[0]
   move(p.clientX, p.clientY)
+  if (dragging.value) event.preventDefault()
 }
 
-function tap() {
-  if (suppressClick) {
-    suppressClick = false
-    return
-  }
+function tap(area: TapArea) {
+  // 滑动、长按或跨区松手都不触发点击，鼠标点击允许没有触摸起点。
+  const origin = tapOrigin
+  tapOrigin = null
+  if (origin != null && origin !== area) return
   if (Date.now() < suppressTapUntil) return
   if (props.selecting) {
     emit('select', props.note)
     return
   }
   if (props.openId) emit('reveal', '')
+  else if (area === 'check') emit('toggle', props.note)
   else {
     // 鼠标点击没有触摸事件，也显示同样的反馈。
     if (!pressed.value) {
-      pressed.value = true
+      pressed.value = 'body'
       releasePress()
     }
     emit('edit', props.note.id)
   }
 }
-function act(action: string) {
+function act(action: 'schedule' | 'remove') {
   if (!opened.value || dragging.value) return
   emit('reveal', '')
-  if (action === 'toggle') emit('toggle', props.note)
-  else if (action === 'schedule') emit('schedule', props.note)
+  if (action === 'schedule') emit('schedule', props.note)
   else emit('remove', props.note)
 }
 </script>
@@ -272,13 +304,27 @@ function act(action: string) {
 <style>
 .slot { position: relative; margin: 4px 8px 6px; border-radius: 16px; overflow: hidden; background-color: #ffffff; box-shadow: 0 2px 7px rgba(34,41,57,0.08); }
 .actions { position: absolute; right: 0; top: 0; bottom: 0; flex-direction: row; }
-.action { width: 68px; height: 82px; align-items: center; justify-content: center; }
-.finish { background-color: #22a65b; }
+.action { width: 68px; align-self: stretch; align-items: center; justify-content: center; }
 .schedule { background-color: #f59e0b; }
 .remove { background-color: #ef4444; }
 .action-label { font-size: 15px; font-weight: bold; color: #ffffff; }
-.card { position: relative; flex-direction: row; align-items: center; height: 82px; padding: 0 18px; overflow: hidden; background-color: #ffffff; transition-property: background-color; transition-duration: 150ms; transition-timing-function: ease-out; }
+.card { position: relative; flex-direction: row; height: 82px; overflow: hidden; background-color: #ffffff; transition-property: background-color; transition-duration: 150ms; transition-timing-function: ease-out; }
 .chosen { background-color: #fff9ec; }
+.agenda-slot { position: relative; overflow: hidden; height: 52px; flex-shrink: 0; background-color: #ffffff; }
+.agenda-card { position: absolute; top: 0; width: 100%; height: 52px; flex-direction: row; background-color: #ffffff; }
+.card-body { position: relative; flex: 1; min-width: 0; flex-direction: row; align-items: center; padding-left: 18px; }
+.agenda-body { padding-left: 26px; }
+.body-inset { padding-right: 18px; }
+.divider { position: absolute; left: 26px; top: 0; height: 1px; background-color: #eeeff2; pointer-events: none; }
+.priority { position: absolute; width: 5px; height: 27px; left: 10px; top: 13px; border-radius: 3px; }
+.task-name { flex: 1; font-size: 16px; font-weight: bold; color: #252830; }
+.finished { color: #9398a1; text-decoration-line: line-through; }
+.check-touch { width: 60px; flex-shrink: 0; padding-left: 2px; align-items: center; justify-content: center; }
+.agenda-check { padding-left: 6px; }
+.check-pressed { transform: scale(0.88); }
+.check { width: 21px; height: 21px; border-radius: 11px; border: 1.5px solid #969aa3; align-items: center; justify-content: center; }
+.task-checked { background-color: #39a779; border-color: #39a779; }
+.tick { width: 14px; height: 14px; }
 .press-shadow { position: absolute; left: 0; right: 0; top: 0; bottom: 0; pointer-events: none; background-color: rgba(20,25,36,0.11); transition-property: opacity; transition-duration: 65ms; transition-timing-function: ease-out; }
 .bar { position: absolute; left: 0; top: 0; bottom: 0; width: 6px; }
 .select-box { position: absolute; right: 18px; top: 30px; width: 22px; height: 22px; border: 2px solid #c7cbd3; border-radius: 6px; align-items: center; justify-content: center; box-sizing: border-box; pointer-events: none; opacity: 0; transform: translateX(14px) scale(0.8); transition-property: opacity, transform; transition-duration: 170ms; transition-timing-function: ease-out; }
@@ -287,15 +333,11 @@ function act(action: string) {
 .select-tick { width: 16px; height: 16px; opacity: 0; transition-property: opacity; transition-duration: 120ms; }
 .tick-visible { opacity: 1; }
 .copy { flex: 1; min-width: 0; }
-/* 文字只在模式切换时让出一次空间，动画期间不逐帧重新排版。 */
-.copy-selecting { margin-right: 35px; }
+.copy-inset { margin-right: 35px; }
 .line { text-overflow: ellipsis; overflow: hidden; }
 .name { font-size: 18px; font-weight: 500; line-height: 25px; color: #22242b; }
 .detail { flex-direction: row; align-items: center; margin-top: 4px; }
 .summary { font-size: 14px; line-height: 20px; color: #80858f; flex: 1; }
 .completed { color: #a4a9b1; }
-.done-icon { width: 20px; height: 20px; margin-left: 12px; border-radius: 6px; background-color: #55aa8b; align-items: center; justify-content: center; transform: translateX(0px); transition-property: transform; transition-duration: 170ms; transition-timing-function: ease-out; }
-.done-selecting { transform: translateX(-35px); }
-.done-tick { width: 16px; height: 16px; }
 .late { font-size: 13px; color: #e2524b; margin-right: 7px; }
 </style>

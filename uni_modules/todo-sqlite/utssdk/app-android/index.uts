@@ -1,9 +1,15 @@
 import { UTSAndroid } from 'io.dcloud.uts'
 import NotesStore from 'uts.sdk.modules.todoSqlite.NotesStore'
+import NoteTransfer from 'uts.sdk.modules.todoSqlite.NoteTransfer'
 
 // 仅从当前应用上下文获取私有数据库。
 export function accessNotes(action: string, value: string): string {
   const context = UTSAndroid.getAppContext()
   if (context == null) return 'error'
   return NotesStore.get(context).access(action, value)
+}
+
+// 文件与正文留在原生层，页面只接收导入结果和分类设置。
+export function transferNotes(importing: boolean, settings: string, done: (result: string) => void): void {
+  NoteTransfer.start(importing, settings, (result: string) => done(result))
 }

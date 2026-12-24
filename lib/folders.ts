@@ -5,6 +5,29 @@ import { inPeriod, onDay, tabs, tabTypes, type NoteIndex } from './notes'
 const ORDER_KEY = 'todo.notebook-order.v1'
 const NAMES_KEY = 'todo.category-names.v1'
 export type NotebookItem = { key: string; name: string; index: number; folder?: Folder }
+export type NotebookLayout = { names: Record<string, string>; order: string[] }
+
+// 备份实际显示的顺序，排除本地设置中已删除的文件夹。
+export function backupSettings(items: NotebookItem[]) {
+  const names: Record<string, string> = {}
+  for (const item of items) {
+    if (!item.folder) names[tabTypes[item.index]] = item.name
+  }
+  const layout = { names, order: items.map(item => item.key) }
+  const restoreLayout = items.length === tabs.length && items.every((item, i) =>
+    item.index === i && item.name === tabs[i])
+  return JSON.stringify({ layout, restoreLayout })
+}
+
+// 仅保存允许重命名的分类，沿用现有偏好设置。
+export function restoreNotebookLayout(layout: NotebookLayout) {
+  const aliases: Record<string, string> = {}
+  tabTypes.forEach((type, i) => {
+    if (canRenameCategory(type) && layout.names[type] !== tabs[i]) aliases[type] = layout.names[type]
+  })
+  uni.setStorageSync(NAMES_KEY, aliases)
+  uni.setStorageSync(ORDER_KEY, layout.order)
+}
 
 // 仅允许修改这四个分类的显示名称，全部笔记始终使用原名。
 export function canRenameCategory(type: string): boolean {

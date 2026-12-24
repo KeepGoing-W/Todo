@@ -1,20 +1,22 @@
 <template>
-  <view class="progress">
-    <text class="caption">{{ label }}</text>
+  <view :class="compact ? 'compact' : 'progress'">
+    <text v-if="!compact" class="caption">{{ label }}</text>
     <view class="track"><view class="fill" :style="{ width: percent + '%' }" /></view>
-    <text class="fraction">{{ done }} / {{ total }}</text>
+    <text :class="compact ? 'small-fraction' : 'fraction'">{{ compact ? done + '/' + total : done + ' / ' + total }}</text>
   </view>
 </template>
 
 <script setup lang="ts">
 import { computed } from 'vue'
 
-const props = defineProps<{ label: string; done: number; total: number }>()
+const props = defineProps<{ label?: string; done: number; total: number; compact?: boolean }>()
 const percent = computed(() => props.total ? Math.round(props.done * 100 / props.total) : 0)
 </script>
 
 <style>
 .progress { flex-direction: row; align-items: center; padding: 0 16px 14px; }
+.compact { flex-direction: row; align-items: center; width: 134px; flex-grow: 1; flex-shrink: 1; max-width: 162px; }
+.small-fraction { font-size: 14px; color: #797e87; font-weight: bold; }
 .caption { font-size: 13px; color: #626873; }
 .track { flex: 1; margin: 0 12px; height: 6px; border-radius: 3px; background-color: #eff0f3; overflow: hidden; }
 .fill { height: 6px; border-radius: 3px; background-color: #ffb400; }

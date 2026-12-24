@@ -35,7 +35,7 @@ export function useCalendar(now: Ref<number>, category: () => string) {
   return { day, week, month, period, start, dateFor, calendarInitial, selectDate }
 }
 
-// 三处列表共用左滑操作，搜索页在打开弹窗前收起键盘。
+// 各列表共用侧滑操作，搜索页在打开弹窗前收起键盘。
 export function useCardActions(reload: () => void, beforeOpen?: () => void) {
   const openId = ref('')
   const target = ref<Note | null>(null)

@@ -1,0 +1,177 @@
+<template>
+  <view class="calendar">
+    <view class="row navigation">
+      <view class="row grow month-button" @click="setExpanded(!expanded)">
+        <text class="month">{{ monthLabel(day) }}</text>
+      </view>
+      <view class="touch" aria-label="上一页" @click="move(-1)"><image class="icon" src="/static/left.png" /></view>
+      <view class="touch" aria-label="下一页" @click="move(1)"><image class="icon" src="/static/right.png" /></view>
+    </view>
+    <view @touchstart="begin" @touchmove="track" @touchend="finish" @touchcancel="cancel">
+      <view class="row">
+        <text v-for="name in weekdays" :key="name" class="weekday">{{ name }}</text>
+      </view>
+      <view class="viewport" :style="{ height: gridHeight + 'px' }">
+        <view class="grid" :style="{ transform: 'translateY(' + gridOffset + 'px)' }">
+          <view v-if="selectedColumn >= 0" class="selection" :style="selectionStyle">
+            <view class="circle selected" />
+          </view>
+          <view v-for="(week, i) in weeks" :key="week[0]" class="row"
+            :style="{ height: rowHeight + 'px', opacity: i === selectedRow ? 1 : otherOpacity }">
+            <view v-for="date in week" :key="date" class="cell" @click="pick(date)">
+              <view class="circle">
+                <text class="number" :class="{ outside: showMonth && date.slice(0, 7) !== day.slice(0, 7),
+                  today: date === today && date !== day }">{{ Number(date.slice(8)) }}</text>
+              </view>
+              <view class="dot" :style="{ backgroundColor: marked.has(date) ? '#ffb400' : 'transparent' }" />
+            </view>
+          </view>
+        </view>
+      </view>
+    </view>
+    <view class="calendar-toggle" :aria-label="expanded ? '收起月历' : '展开月历'" @click="setExpanded(!expanded)">
+      <image class="chevron" :style="{ transform: 'rotate(' + (90 - progress * 180) + 'deg)' }" src="/static/right.png" />
+    </view>
+  </view>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { monthLabel, monthStart, shiftDay, shiftPeriod, weekStart } from '../lib/notes'
+
+const props = defineProps<{ day: string; today: string; marked: Set<string> }>()
+const emit = defineEmits<{ change: [date: string] }>()
+const weekdays = ['一', '二', '三', '四', '五', '六', '日']
+const rowHeight = 44
+const weekHeight = 51
+const expanded = ref(false)
+const phase = ref(0)
+const showMonth = computed(() => expanded.value || phase.value > 0)
+const foldingMonth = ref('')
+let frame = 0
+
+// 月历只铺满当月涉及的完整周，周一为第一列。
+const weeks = computed(() => {
+  const month = foldingMonth.value || monthStart(props.day)
+  const end = shiftPeriod('month', month, 1)
+  const first = weekStart(showMonth.value ? month : props.day)
+  const rows: string[][] = []
+  for (let i = 0; i < (showMonth.value ? 6 : 1); i++) {
+    const start = shiftDay(first, i * 7)
+    if (start >= end) break
+    rows.push(Array.from({ length: 7 }, (_, j) => shiftDay(start, j)))
+  }
+  return rows
+})
+
+// 选中周始终留在裁剪区域内，其余周从上下两侧展开，日期本身不缩放。
+const selectedRow = computed(() => Math.max(0, weeks.value.findIndex(week => week.includes(props.day))))
+// 整个日历只绘制一个选中圆，切换日期时直接移动，避免旧日期残留背景。
+const selectedColumn = computed(() => weeks.value[selectedRow.value]?.indexOf(props.day) ?? -1)
+const selectionStyle = computed(() => ({
+  top: selectedRow.value * rowHeight + 'px',
+  left: selectedColumn.value * 100 / 7 + '%',
+  width: 100 / 7 + '%'
+}))
+const progress = computed(() => phase.value * phase.value * (3 - 2 * phase.value))
+const gridHeight = computed(() => weekHeight + (weeks.value.length * rowHeight - weekHeight) * progress.value)
+const gridOffset = computed(() => ((weekHeight - rowHeight) / 2 - selectedRow.value * rowHeight) * (1 - progress.value))
+const otherOpacity = computed(() => Math.min(1, progress.value * 2))
+
+// 反向点击从当前进度继续，收起结束后才卸载其余日期行。
+function setExpanded(open: boolean) {
+  expanded.value = open
+  // 跨月选日后再次展开，先收至两个月共有的那一周，再展开新月份。
+  if (frame && foldingMonth.value) return
+  if (frame) cancelAnimationFrame(frame)
+  const from = phase.value
+  const duration = open ? 300 : 250
+  let start = -1
+  function step() {
+    const now = Date.now()
+    if (start < 0) start = now
+    const delta = (now - start) / duration
+    phase.value = open ? Math.min(1, from + delta) : Math.max(0, from - delta)
+    if (phase.value !== (open ? 1 : 0)) {
+      frame = requestAnimationFrame(step)
+      return
+    }
+    frame = 0
+    foldingMonth.value = ''
+    if (expanded.value !== open) setExpanded(expanded.value)
+  }
+  frame = requestAnimationFrame(step)
+}
+onBeforeUnmount(() => {
+  if (frame) cancelAnimationFrame(frame)
+})
+
+// 翻周保留星期，翻月时将 29 至 31 日限制到目标月的最后一天。
+function move(step: number) {
+  if (frame) return
+  if (!expanded.value) return emit('change', shiftDay(props.day, step * 7))
+  const month = shiftPeriod('month', props.day, step)
+  const last = shiftDay(shiftPeriod('month', month, 1), -1)
+  const target = month.slice(0, 8) + props.day.slice(8)
+  emit('change', target > last ? last : target)
+}
+
+// 滑动翻页后忽略松手产生的点击。
+let origin: { x: number; y: number } | null = null
+let distance = 0
+let ignoreUntil = 0
+function begin(event: any) {
+  if (event.touches.length !== 1) return cancel()
+  const point = event.touches[0]
+  origin = { x: point.clientX, y: point.clientY }
+  distance = 0
+}
+function track(event: any) {
+  if (!origin || event.touches.length !== 1) return cancel()
+  const point = event.touches[0]
+  const dx = point.clientX - origin.x
+  const dy = point.clientY - origin.y
+  distance = Math.abs(dx) > Math.abs(dy) ? dx : 0
+}
+function finish() {
+  if (origin && Math.abs(distance) >= 36) {
+    ignoreUntil = Date.now() + 250
+    move(distance < 0 ? 1 : -1)
+  }
+  cancel()
+}
+function cancel() {
+  origin = null
+  distance = 0
+}
+function pick(date: string) {
+  if (frame || Date.now() < ignoreUntil) return
+  if (expanded.value) {
+    // 点到相邻月份的灰色日期时，沿用原月历收起，避免先跳到另一个月。
+    if (monthStart(date) !== monthStart(props.day)) foldingMonth.value = monthStart(props.day)
+    setExpanded(false)
+  }
+  emit('change', date)
+}
+</script>
+
+<style>
+@import "../lib/panel.css";
+.calendar { padding: 5px 7px 0; border-radius: 16px; background-color: #ffffff; box-shadow: 0 3px 10px rgba(27,32,45,0.04); }
+.navigation { margin-bottom: 3px; }
+.month-button { height: 44px; padding-left: 8px; }
+.month { font-size: 20px; font-weight: bold; color: #191b21; }
+.calendar-toggle { height: 20px; align-items: center; justify-content: center; }
+.chevron { width: 17px; height: 17px; }
+.weekday { flex: 1; font-size: 14px; line-height: 30px; color: #737780; text-align: center; }
+.viewport { position: relative; overflow: hidden; }
+.grid { position: absolute; top: 0; left: 0; right: 0; }
+.selection { position: absolute; align-items: center; pointer-events: none; }
+.cell { flex: 1; height: 100%; align-items: center; justify-content: center; }
+.circle { width: 36px; height: 36px; border-radius: 18px; align-items: center; justify-content: center; }
+.selected { background-color: #ffb400; }
+.number { color: #191b21; font-size: 17px; font-weight: bold; transition-property: color; transition-duration: 180ms; }
+.outside { color: #b5bac3; }
+.today { color: #b77600; }
+.dot { width: 5px; height: 5px; margin-top: 3px; border-radius: 3px; }
+</style>

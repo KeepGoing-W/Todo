@@ -1,0 +1,16 @@
+<template>
+  <view :id="buttonId ?? 'create-button'" class="add" :class="{ 'add-hidden': selecting }" @click="!selecting && emit('create')">
+    <image class="plus" src="/static/plus.png" />
+  </view>
+</template>
+
+<script setup lang="ts">
+defineProps<{ selecting: boolean; buttonId?: string }>()
+const emit = defineEmits<{ create: [] }>()
+</script>
+
+<style>
+.add { position: absolute; bottom: 36px; right: 24px; width: 64px; height: 64px; border-radius: 32px; background-color: #ffb400; box-shadow: 0 6px 16px rgba(237,164,2,0.3); align-items: center; justify-content: center; opacity: 1; transform: scale(1); transition-property: opacity, transform; transition-duration: 150ms; transition-timing-function: ease-out; }
+.add-hidden { opacity: 0; transform: scale(0.78); pointer-events: none; }
+.plus { width: 36px; height: 36px; }
+</style>

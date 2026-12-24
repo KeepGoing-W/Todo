@@ -106,7 +106,7 @@ class NotesStore private constructor(context: Context) :
                 val marks = args.joinToString(",") { "?" }
                 readNotes(readableDatabase, null, "id IN ($marks)", args)
             }
-            "folders" -> readFolders(readableDatabase)
+            "folders" -> readFolders(readableDatabase).toString()
             "save" -> {
                 save(writableDatabase, JSONObject(value))
                 "ok"
@@ -152,6 +152,15 @@ class NotesStore private constructor(context: Context) :
         selection: String? = null, args: Array<String>? = null
     ): String {
         val rows = JSONArray()
+        eachNote(db, columns, selection, args) { rows.put(it) }
+        return rows.toString()
+    }
+
+    // 备份逐条输出，与页面读取共用周、月待办的转换规则。
+    internal fun eachNote(
+        db: SQLiteDatabase, columns: Array<String>? = null,
+        selection: String? = null, args: Array<String>? = null, consume: (JSONObject) -> Unit
+    ) {
         db.query("notes", columns, selection, args, null, null, null).use { cursor ->
             while (cursor.moveToNext()) {
                 val row = JSONObject()
@@ -166,13 +175,12 @@ class NotesStore private constructor(context: Context) :
                 // 页面只使用一种安排类型，避免切换类型时遗留周标记。
                 if (row.remove("is_weekly") == 1L) row.put("kind", "week")
                 if (row.remove("is_monthly") == 1L) row.put("kind", "month")
-                rows.put(row)
+                consume(row)
             }
         }
-        return rows.toString()
     }
 
-    private fun readFolders(db: SQLiteDatabase): String {
+    internal fun readFolders(db: SQLiteDatabase): JSONArray {
         val rows = JSONArray()
         db.query("folders", arrayOf("id", "name", "created_at"), null, null, null, null, "created_at ASC").use { cursor ->
             while (cursor.moveToNext()) {
@@ -183,10 +191,10 @@ class NotesStore private constructor(context: Context) :
                 rows.put(row)
             }
         }
-        return rows.toString()
+        return rows
     }
 
-    private fun saveFolder(db: SQLiteDatabase, item: JSONObject) {
+    internal fun saveFolder(db: SQLiteDatabase, item: JSONObject) {
         val row = ContentValues()
         row.put("id", item.getString("id"))
         row.put("name", item.getString("name"))
@@ -235,7 +243,7 @@ class NotesStore private constructor(context: Context) :
     }
 
     // 按字段白名单绑定参数，切换安排时允许清空日期和完成时间。
-    private fun save(db: SQLiteDatabase, item: JSONObject) {
+    internal fun save(db: SQLiteDatabase, item: JSONObject) {
         val row = ContentValues()
         val kind = item.getString("kind")
         row.put("kind", if (kind == "week" || kind == "month") "todo" else kind)

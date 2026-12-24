@@ -5,9 +5,8 @@ import { readNotePage } from './storage'
 type Group = { id: string; heading: string; open: boolean; cards: NoteIndex[] }
 type WindowGroup = Group & { before: number; after: number; rows: Note[] }
 
-// NoteCard 高 82px，上下外边距分别为 4px、6px。周月分组标题高 42px。
-const ROW = 92
-const HEADER = 42
+// 普通卡片含外边距高 92px，日程列表另传紧凑行高和空组占位。
+const defaultSizes = { row: 92, header: 42, empty: 0 }
 const STEP = 5
 
 // 位置只在当前页面内保存，滚动时不把每一帧的偏移反写到视图。
@@ -16,7 +15,9 @@ export type ListPositions = Map<string, ListPosition>
 
 // 每滚动一小批才更新窗口，前后预留卡片，离屏区域用等高空白占位。
 export function useCardWindow(key: () => string, source: () => Group[], close: () => void,
-  positions: ListPositions) {
+  positions: ListPositions, sizes = defaultSizes) {
+  const { row: ROW, header: HEADER, empty } = sizes
+  const swiping = ref(false)
   const initialTop = ref(positions.get(key())?.top ?? 0)
   const block = ref(Math.floor(initialTop.value / (STEP * ROW)))
   const height = ref(uni.getWindowInfo().windowHeight)
@@ -28,7 +29,7 @@ export function useCardWindow(key: () => string, source: () => Group[], close: (
   function scroll(event: { detail: { scrollTop: number }; currentTarget?: { id?: string } }) {
     const id = key()
     if (event.currentTarget?.id && event.currentTarget.id !== 'cards-' + id) return
-    close()
+    if (!swiping.value) close()
     const top = Math.max(0, event.detail.scrollTop)
     const saved = positions.get(id)
     if (saved) saved.top = top
@@ -51,7 +52,7 @@ export function useCardWindow(key: () => string, source: () => Group[], close: (
     const all = source()
     // 分组收起或数据减少后，原来的滚动位置可能已超出列表。
     const total = all.reduce((sum, group) => sum + (group.heading ? HEADER : 0) +
-      (group.open ? group.cards.length * ROW : 0), 0)
+      (group.open ? group.cards.length * ROW || empty : 0), 0)
     const saved = positions.get(key())
     if (saved && saved.top > total) saved.top = total
     if (initialTop.value > total) initialTop.value = saved?.top ?? 0
@@ -66,7 +67,7 @@ export function useCardWindow(key: () => string, source: () => Group[], close: (
       const count = group.open ? group.cards.length : 0
       const first = Math.min(count, Math.max(0, Math.floor((top - y) / ROW)))
       const end = Math.min(count, Math.max(first, Math.ceil((bottom - y) / ROW)))
-      y += count * ROW
+      if (group.open) y += count * ROW || empty
       const slice = group.cards.slice(first, end)
       for (const item of slice) {
         if (!('content' in item) && !cache.has(item)) missing.push(item)
@@ -95,5 +96,5 @@ export function useCardWindow(key: () => string, source: () => Group[], close: (
   }
   watch([key, source, block, height], refresh, { immediate: true })
   const cards = computed(() => groups.value.flatMap(group => group.rows))
-  return { groups, cards, failed, scroll, height, initialTop }
+  return { groups, cards, failed, scroll, height, initialTop, swiping }
 }

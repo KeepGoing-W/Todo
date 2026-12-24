@@ -1,0 +1,36 @@
+<template>
+  <view class="transition-layer">
+    <view v-if="!ready" class="transition-layer motion-scrim" :style="scrimStyle" />
+    <view class="transition-layer motion-paper" :style="panelStyle.outer">
+      <view class="transition-layer motion-paper" :style="panelStyle.inner">
+        <view class="transition-layer" :style="panelStyle.content">
+          <slot />
+        </view>
+      </view>
+    </view>
+    <view v-if="panelStyle.plus" class="transition-layer create-symbol" :style="panelStyle.plus">
+      <image class="plus" src="/static/plus.png" />
+    </view>
+    <view v-if="!ready" class="transition-layer" @click.stop="noop" />
+  </view>
+</template>
+
+<script setup lang="ts">
+import type { usePageTransition } from '../lib/pageTransition'
+
+type Motion = ReturnType<typeof usePageTransition>
+defineProps<{
+  ready: boolean
+  panelStyle: Motion['panelStyle']['value']
+  scrimStyle: Motion['scrimStyle']['value']
+}>()
+
+// 动画结束前拦住点击，避免重复打开编辑器。
+function noop() {}
+</script>
+
+<style>
+@import "../lib/panel.css";
+.plus { width: 36px; height: 36px; }
+.create-symbol { align-items: center; justify-content: center; }
+</style>

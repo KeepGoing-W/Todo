@@ -1,6 +1,6 @@
 <template>
   <view class="page">
-    <NotebookView :counts="counts" :items="items" :failed="failed || foldersFailed" @reorder="moveNotebook"
+    <NotebookView ref="notebook" :counts="counts" :items="items" :failed="failed || foldersFailed" @reorder="moveNotebook" @imported="reload"
       @leave="leave" @choose="openDefault" @reload="reload" @add="creating = true" />
     <FolderDialog v-if="creating" @close="creating = false" @confirm="addCreatedFolder" />
   </view>
@@ -11,12 +11,13 @@ import NotebookView from '../../components/NotebookView.uvue'
 import FolderDialog from '../../components/FolderDialog.uvue'
 import { computed, ref } from 'vue'
 import { onLoad, onShow, onBackPress } from '@dcloudio/uni-app'
-import { dayKey, monthStart, weekStart, type Note } from '../../lib/notes'
+import { dayKey, monthStart, weekStart, type NoteIndex } from '../../lib/notes'
 import { openCategory, tabCounts, useNotebooks } from '../../lib/folders'
-import { readNotes } from '../../lib/storage'
+import { readNoteIndex } from '../../lib/storage'
 
 const day = ref(dayKey())
-const notes = ref<Note[]>([])
+const notes = ref<NoteIndex[]>([])
+const notebook = ref<InstanceType<typeof NotebookView> | null>(null)
 const creating = ref(false)
 const { folders, foldersFailed, items, reloadNotebooks, addFolder, moveNotebook } = useNotebooks()
 const failed = ref(false)
@@ -27,7 +28,7 @@ const counts = computed(() => tabCounts(notes.value, day.value, week.value, mont
 function reload() {
   reloadNotebooks()
   try {
-    notes.value = readNotes()
+    notes.value = readNoteIndex()
     failed.value = false
   } catch { failed.value = true }
 }
@@ -50,9 +51,12 @@ function leave() {
 onLoad(options => {
   if (options?.day) day.value = options.day
 })
-onShow(reload)
+onShow(() => {
+  if (!notebook.value?.isTransferring()) reload()
+})
 onBackPress(event => {
   if (event.from === 'navigateBack') return false
+  if (notebook.value?.dismissMenu()) return true
   if (creating.value) {
     creating.value = false
     return true

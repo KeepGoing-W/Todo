@@ -30,12 +30,12 @@
           <text class="empty-title">没有找到相关项目</text>
           <text class="hint">换个关键词试试</text>
         </view>
-        <scroll-view v-show="!failed && !!keyword && results.length > 0" id="cards-search" class="list" direction="vertical" @scroll="scroll" :show-scrollbar="false">
+        <scroll-view v-show="!failed && !!keyword && results.length > 0" id="cards-search" class="list" :direction="swiping ? 'none' : 'vertical'" @scroll="scroll" :show-scrollbar="false">
           <text class="result-count">{{ results.length }} 条结果</text>
           <view v-for="group in rendered" :key="group.id">
             <text v-if="group.heading" class="pin-heading">{{ group.heading }}</text>
             <view :style="{ height: group.before + 'px' }" />
-            <NoteCard v-for="note in group.rows" :key="note.id"
+            <NoteCard v-for="note in group.rows" @swipe="swiping = $event" :key="note.id"
               :card-id="'search-' + note.id" :note="note" :now="now" :open-id="openId" :selecting="selecting" :selected="selected.has(note.id)"
               @longpress="enterSelecting" @select="toggleSelected"
               @reveal="reveal" @edit="edit" @toggle="toggle" @schedule="startSchedule" @remove="remove" />
@@ -132,7 +132,7 @@ const results = computed(() => {
 
 const grouped = computed(() => pinGroups(results.value))
 // 只挂载窗口内的结果，全选仍使用完整搜索结果。
-const { groups: rendered, scroll } = useCardWindow(() => 'search', () => grouped.value, onScroll, new Map())
+const { groups: rendered, swiping, scroll } = useCardWindow(() => 'search', () => grouped.value, onScroll, new Map())
 const { card, panelStyle, scrimStyle, resetTransition, editing, ready: editorReady, backRequest, openEditor, closeEditor, dismissTransition } =
   usePageTransition('search-', notes, () => results.value)
 
